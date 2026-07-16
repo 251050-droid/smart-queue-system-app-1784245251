@@ -1,0 +1,1 @@
+# Smart Queue System - Ultimate Edition\n\nA web-based queue management system with real-time synchronization.\n\n## Features\n- Real-time queue status tracking\n- QR code ticket generation\n- Multi-device synchronization via MQTT\n- Admin panel for queue management\n- Multi-language support (Japanese/English)

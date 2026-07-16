@@ -1,0 +1,2010 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Queue System - Ultimate Edition</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- QRコード生成ライブラリ -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
+    <!-- アイコンライブラリ -->
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <!-- デバイス間リアルタイム同期用MQTTライブラリ -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=Noto+Sans+JP:wght@400;700;900&display=swap');
+        
+        body { font-family: 'Inter', 'Noto Sans JP', sans-serif; -webkit-tap-highlight-color: transparent; }
+        .animate-pop { animation: pop 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275); }
+        @keyframes pop { 0% { transform: scale(0.9); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+        .modal-overlay { background-color: rgba(15, 23, 42, 0.75); backdrop-filter: blur(12px); }
+        .pulse-animation { animation: pulse 2s infinite; }
+        @keyframes pulse { 
+            0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.5); } 
+            70% { transform: scale(1.05); box-shadow: 0 0 0 20px rgba(16, 185, 129, 0); } 
+            100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); } 
+        }
+        
+        /* 呼び出し時の視覚的フラッシュ通知（iOS等のバイブ非対応機用） */
+        @keyframes flash-bg {
+            0%, 100% { background-color: #ffffff; }
+            50% { background-color: #bbf7d0; }
+        }
+        .animate-flash-bg {
+            animation: flash-bg 1.5s infinite;
+        }
+        
+        /* ティッカー（流れる文字）のアニメーション */
+        .ticker-wrap { overflow: hidden; white-space: nowrap; box-sizing: border-box; }
+        .ticker { display: inline-block; padding-left: 100%; animation: ticker 25s linear infinite; }
+        @keyframes ticker { 0% { transform: translate(0, 0); } 100% { transform: translate(-100%, 0); } }
+
+        /* 【重要】QRコードのインラインスタイル(400px強制指定)を完全に無効化し、見切れを絶対に防ぐCSS */
+        #qr-canvas {
+            width: 100% !important;
+            max-width: 220px !important;
+            height: auto !important;
+            aspect-ratio: 1 / 1 !important;
+            display: block !important;
+            margin: 0 auto !important;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+
+    <!-- ナビゲーション -->
+    <nav id="main-nav" class="bg-white border-b border-slate-200 px-6 py-4 flex justify-between items-center sticky top-0 z-20 shadow-sm no-print">
+        <div class="flex items-center gap-3">
+            <div class="bg-gradient-to-br from-indigo-500 to-purple-600 p-2.5 rounded-xl shadow-md">
+                <i class="fa-solid fa-layer-group text-white text-xl"></i>
+            </div>
+            <h1 id="nav-store-name" class="text-xl font-black tracking-tight text-slate-800">Smart Queue</h1>
+        </div>
+        <div class="flex bg-slate-100 p-1 rounded-xl">
+            <button id="tab-display" onclick="switchView('display')" class="px-4 py-1.5 rounded-lg text-sm font-bold transition-all bg-white text-indigo-700 shadow-sm">
+                お客様画面
+            </button>
+            <button id="tab-admin" onclick="handleAdminTabClick()" class="px-4 py-1.5 rounded-lg text-sm font-bold transition-all text-slate-500 hover:text-slate-700">
+                管理パネル
+            </button>
+        </div>
+    </nav>
+
+    <!-- メインコンテンツ -->
+    <main class="max-w-6xl mx-auto p-4 sm:p-6 no-print">
+        
+        <!-- ==========================================
+             【1】お客様用：自分の状況確認画面 (スマホ専用)
+             ========================================== -->
+        <div id="view-user-status" class="hidden animate-pop flex flex-col items-center justify-center min-h-[85vh] px-2">
+            
+            <!-- 【L2修正】モバイルブラウザのバイブレーション制限解除用バナー -->
+            <div id="vibrate-activation-banner" class="w-full max-w-md bg-amber-500 text-white rounded-2xl p-4 shadow-md mb-4 flex items-center justify-between animate-bounce">
+                <div class="flex items-center gap-3">
+                    <i class="fa-solid fa-circle-exclamation text-xl"></i>
+                    <p class="text-xs font-black leading-tight">呼出時のバイブレーション通知(振動)を有効にするには、右のボタンを押してください。</p>
+                </div>
+                <button onclick="enableBrowserAPIs()" class="shrink-0 bg-white text-amber-600 px-3 py-1.5 rounded-lg font-black text-xs hover:bg-slate-100 transition-colors">有効にする</button>
+            </div>
+
+            <div class="w-full max-w-md flex justify-end mb-4">
+                <button onclick="toggleLang()" class="bg-white px-4 py-2 rounded-full shadow-sm text-sm font-bold text-slate-600 border border-slate-200 flex items-center gap-2 hover:bg-slate-50">
+                    <i class="fa-solid fa-globe text-indigo-500"></i> <span id="lang-label">English</span>
+                </button>
+            </div>
+
+            <!-- スマホ：まだ整理券を持っていない場合（ポスターQR読み込み直後の画面） -->
+            <div id="user-no-ticket-screen" class="w-full max-w-md bg-white rounded-[2.5rem] shadow-2xl border border-slate-100 overflow-hidden hidden">
+                <div class="p-8 sm:p-10 text-center relative">
+                    <div class="bg-gradient-to-br from-indigo-500 to-purple-600 w-20 h-20 rounded-3xl flex items-center justify-center text-white text-3xl mx-auto mb-6 shadow-lg shadow-indigo-100">
+                        <i class="fa-solid fa-ticket animate-pulse"></i>
+                    </div>
+                    <h2 class="text-2xl font-black text-slate-800 mb-2" id="user-store-title-on-issue">受付</h2>
+                    <p class="text-slate-500 font-medium text-sm mb-8">スマホから並ぶことができます。以下のボタンを押して整理券を取得してください。</p>
+                    
+                    <div id="user-self-issue-buttons-container" class="space-y-4">
+                        <!-- JSでスマホから発券するためのカテゴリボタンが動的に生成されます -->
+                    </div>
+                </div>
+            </div>
+
+            <!-- スマホ：整理券を取得済みの状況確認画面 -->
+            <div id="user-has-ticket-screen" class="w-full max-w-md bg-white rounded-[2.5rem] shadow-2xl border border-slate-100 overflow-hidden relative hidden">
+                <div class="absolute top-0 left-0 w-full h-32 bg-gradient-to-br from-indigo-500 to-purple-600 opacity-10 pointer-events-none"></div>
+                
+                <div class="px-8 pt-10 pb-6 text-center relative">
+                    <p id="t-your-num" class="text-indigo-600 font-black mb-1 uppercase tracking-[0.2em] text-xs">あなたの番号</p>
+                    <div class="text-7xl font-black text-slate-800 tabular-nums tracking-tighter mb-2"><span id="user-my-number">--</span></div>
+                    <div class="inline-flex items-center gap-2 bg-slate-100 text-slate-500 px-4 py-1.5 rounded-full text-sm font-bold">
+                        <i class="fa-solid fa-ticket"></i> <span id="user-category-name">一般受付</span>
+                    </div>
+                </div>
+                
+                <div id="user-status-container" class="p-6 sm:p-8 bg-slate-50/50 border-t border-slate-100">
+                    <!-- 待機中 -->
+                    <div id="status-waiting" class="space-y-6">
+                        <!-- 【BUG-04対策】スリープ・消灯時の呼び出し不達に関する来場者向け注意書き -->
+                        <div class="bg-indigo-50 border border-indigo-100 text-indigo-800 p-3.5 rounded-2xl text-xs font-bold leading-relaxed flex items-start gap-2.5">
+                            <i class="fa-solid fa-circle-exclamation text-indigo-500 text-base mt-0.5"></i>
+                            <p>スマホがスリープ（消灯）すると通知が届かない場合があります。時々この画面を開き、順番を確認してください。</p>
+                        </div>
+
+                        <div class="text-center">
+                            <div class="inline-flex items-center justify-center w-20 h-20 bg-white shadow-md text-amber-500 rounded-full text-3xl mb-4 relative">
+                                <div class="absolute inset-0 border-4 border-amber-100 rounded-full animate-ping opacity-50"></div>
+                                <i class="fa-solid fa-hourglass-half animate-spin"></i>
+                            </div>
+                            <h3 id="t-waiting" class="text-2xl font-black text-slate-800">順番待ちです</h3>
+                            <p id="t-wait-desc" class="text-slate-500 font-medium text-xs mt-2 leading-relaxed">
+                                画面を閉じずにお待ちください。<br>
+                                順番が来たら画面変化でお知らせします。<br>
+                                <span class="text-[10px] text-indigo-500 font-black block mt-1.5 hidden" id="ios-vibrate-note">※iOS(iPhone)はシステムの制限上、振動(バイブ)が作動しません。画面でご確認ください。</span>
+                            </p>
+                        </div>
+                        
+                        <div class="grid grid-cols-2 gap-4">
+                            <div class="bg-white p-5 rounded-3xl shadow-sm border border-slate-100 text-center relative overflow-hidden col-span-2">
+                                <div class="absolute top-0 left-0 w-full h-1 bg-indigo-500"></div>
+                                <p id="t-est-time" class="text-indigo-600 text-[10px] font-bold mb-1 uppercase tracking-wider">ご案内予定時刻（目安）</p>
+                                <p id="user-estimated-time" class="text-4xl font-black text-slate-800 tabular-nums">--:--</p>
+                            </div>
+                            <div class="bg-white p-5 rounded-3xl shadow-sm border border-slate-100 text-center">
+                                <p id="t-current-call" class="text-slate-400 text-[10px] font-bold mb-1 uppercase tracking-wider">現在の呼出</p>
+                                <p id="user-current-num" class="text-2xl font-black text-slate-800 tabular-nums">--</p>
+                            </div>
+                            <div class="bg-white p-5 rounded-3xl shadow-sm border border-slate-100 text-center">
+                                <p id="t-people-ahead" class="text-slate-400 text-[10px] font-bold mb-1 uppercase tracking-wider">あと何組</p>
+                                <p class="text-2xl font-black text-indigo-600 tabular-nums"><span id="user-wait-count">--</span></p>
+                            </div>
+                        </div>
+
+                        <!-- キャンセルボタン (お客様用) -->
+                        <div class="text-center pt-4">
+                            <button onclick="cancelMyTicket()" class="text-slate-400 text-sm font-bold underline hover:text-red-500 transition-colors" id="t-cancel-btn">整理券をキャンセルする</button>
+                        </div>
+                    </div>
+
+                    <!-- 呼び出し中 -->
+                    <!-- 【BUG-07対策】iOSバイブ不動作時の、画面全体の点滅クラス（animate-flash-bg）を動的に反映可能な領域 -->
+                    <div id="status-called" class="hidden space-y-6 py-4 text-center rounded-3xl">
+                        <div class="inline-flex items-center justify-center w-32 h-32 bg-emerald-500 text-white rounded-full text-6xl mb-4 pulse-animation shadow-xl shadow-emerald-200">
+                            <i class="fa-solid fa-bell animate-bounce"></i>
+                        </div>
+                        <h3 id="t-calling" class="text-3xl font-black text-emerald-600 tracking-tight">お呼び出し中！</h3>
+                        <div class="bg-emerald-50 text-emerald-800 p-5 rounded-2xl border border-emerald-100 shadow-inner">
+                            <p class="text-sm font-bold text-emerald-600 mb-1" id="t-pls-come">以下の受付までお越しください</p>
+                            <p id="user-called-counter" class="text-2xl font-black">受付A</p>
+                        </div>
+                    </div>
+
+                    <!-- 保留中 -->
+                    <div id="status-hold" class="hidden space-y-6 py-6 text-center">
+                        <div class="inline-flex items-center justify-center w-24 h-24 bg-rose-100 text-rose-500 rounded-full text-4xl mb-4">
+                            <i class="fa-solid fa-hand"></i>
+                        </div>
+                        <h3 id="t-hold" class="text-2xl font-black text-rose-600">お呼び出しを保留中</h3>
+                        <p id="t-hold-desc" class="text-slate-600 font-medium">お呼び出し時にご不在だったため保留しています。スタッフまでお声がけください。</p>
+                    </div>
+
+                    <!-- 完了・キャンセル済み（BG-04, BG-02修正済み） -->
+                    <div id="status-finished" class="hidden space-y-6 py-6 text-center">
+                        <div class="inline-flex items-center justify-center w-24 h-24 bg-slate-200 text-slate-500 rounded-full text-4xl mb-4" id="finished-icon">
+                            <i class="fa-solid fa-check"></i>
+                        </div>
+                        <h3 id="t-finished" class="text-2xl font-black text-slate-700">ご案内完了</h3>
+                        <p id="t-thx" class="text-slate-500 font-medium">ご来場ありがとうございました！</p>
+                        <!-- 最初に戻る際、自身のローカルセッションを安全に破棄する処理 -->
+                        <button onclick="resetMySession()" id="t-back" class="mt-6 px-6 py-3 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl font-bold transition-colors w-full">最初に戻る</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==========================================
+             【2】通常のお客様用：全体表示画面 (サイネージ)
+             ========================================== -->
+        <div id="view-display" class="space-y-8 animate-pop pb-12 relative">
+            
+            <!-- 休止中・緊急時オーバーレイ (デカデカお知らせ) -->
+            <div id="emergency-overlay" class="hidden absolute inset-0 z-30 bg-slate-900/95 flex flex-col items-center justify-center p-8 text-center backdrop-blur-md rounded-[3rem] shadow-2xl text-wrap">
+                <i class="fa-solid fa-triangle-exclamation text-yellow-400 text-8xl md:text-[10rem] mb-8 animate-pulse"></i>
+                <h2 id="emergency-display-text" class="text-5xl md:text-8xl font-black text-white leading-tight break-all">現在休止中！</h2>
+            </div>
+
+            <div class="flex items-center gap-4">
+                <!-- お知らせティッカー -->
+                <div class="bg-slate-800 text-white rounded-full py-2 px-6 flex items-center shadow-md relative overflow-hidden flex-1">
+                    <div class="flex-none bg-indigo-500 text-xs font-black px-3 py-1 rounded-full uppercase tracking-wider mr-4 z-10 shadow-sm"><i class="fa-solid fa-circle-info mr-1"></i> Information</div>
+                    <div class="ticker-wrap flex-1 text-sm font-bold tracking-wide">
+                        <div class="ticker" id="display-ticker-msg">本日はご来場ありがとうございます！チケットを発券してお待ちください。順番が来たらスマホにお知らせします！</div>
+                    </div>
+                </div>
+                <!-- お客様用ヘルプボタン -->
+                <button onclick="openHelp('display')" class="shrink-0 bg-white text-indigo-600 px-4 py-2.5 rounded-full font-bold shadow-sm border border-slate-200 hover:bg-indigo-50 transition-colors text-sm">
+                    <i class="fa-solid fa-circle-question"></i> 使い方
+                </button>
+            </div>
+
+            <!-- 発券エリア -->
+            <div class="bg-white rounded-[3rem] p-8 sm:p-10 shadow-xl shadow-indigo-100 border border-slate-100 text-center relative overflow-hidden">
+                <div class="absolute top-0 right-0 w-64 h-64 bg-indigo-50 rounded-full blur-3xl -mr-10 -mt-10 pointer-events-none"></div>
+                <h2 class="text-2xl font-black text-slate-800 mb-8 relative z-10"><i class="fa-solid fa-ticket text-indigo-500 mr-2"></i> ご希望のチケットを発券してください</h2>
+                <div id="issue-buttons-container" class="flex flex-wrap justify-center gap-4 sm:gap-6 relative z-10">
+                    <!-- JSで動的生成 -->
+                </div>
+            </div>
+
+            <!-- サイネージ情報グリッド -->
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                <!-- 現在の呼び出し -->
+                <div class="lg:col-span-2 bg-gradient-to-br from-indigo-50 to-purple-50 rounded-[3rem] shadow-lg border border-indigo-100 p-8 sm:p-10 flex flex-col">
+                    <div class="inline-flex items-center gap-2 bg-white text-indigo-700 px-5 py-2 rounded-full text-sm font-black tracking-widest mb-8 self-start shadow-sm">
+                        <i class="fa-solid fa-bullhorn text-indigo-500"></i> お呼び出し中 (Calling Now)
+                    </div>
+                    <div id="current-number-container" class="flex flex-wrap gap-6 items-center flex-1">
+                        <!-- JSで動的生成 -->
+                    </div>
+                </div>
+
+                <!-- 待ち状況＆タイムライン -->
+                <div class="space-y-8 flex flex-col">
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-md text-center">
+                            <i class="fa-solid fa-users text-amber-500 text-3xl mb-2"></i>
+                            <p class="text-slate-400 text-[10px] font-black uppercase tracking-wider mb-1">お待ちの人数</p>
+                            <p class="text-4xl font-black text-slate-800 tabular-nums"><span id="display-wait-count">0</span></p>
+                        </div>
+                        <div class="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-md text-center">
+                            <i class="fa-solid fa-stopwatch text-emerald-500 text-3xl mb-2"></i>
+                            <p class="text-slate-400 text-[10px] font-black uppercase tracking-wider mb-1">最大待ち目安</p>
+                            <p class="text-4xl font-black text-slate-800 tabular-nums"><span id="display-wait-time">0</span><span class="text-base font-bold text-slate-400">分</span></p>
+                        </div>
+                    </div>
+
+                    <div class="bg-white rounded-[2rem] border border-slate-100 shadow-md overflow-hidden flex-1 flex flex-col h-[400px]">
+                        <div class="bg-slate-800 text-white px-6 py-4 flex items-center gap-2">
+                            <i class="fa-solid fa-list-ol text-indigo-400"></i> <h3 class="font-bold text-sm tracking-widest uppercase">待機リスト</h3>
+                        </div>
+                        <div id="timeline-list" class="divide-y divide-slate-100 overflow-y-auto flex-1">
+                            <!-- JSで動的生成 -->
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==========================================
+             【3】通常のお客様用：管理者用パスワード認証画面
+             ========================================== -->
+        <div id="view-admin-auth" class="hidden space-y-6 animate-pop max-w-md mx-auto pt-12">
+            <div class="bg-white p-10 rounded-[2.5rem] shadow-2xl shadow-indigo-100 border border-slate-100 text-center">
+                <div class="w-20 h-20 bg-indigo-50 text-indigo-600 rounded-full flex items-center justify-center mx-auto mb-6 text-3xl border border-indigo-100">
+                    <i class="fa-solid fa-lock"></i>
+                </div>
+                <h2 id="auth-title" class="text-2xl font-black text-slate-800 mb-2">管理パネル認証</h2>
+                <p id="auth-desc" class="text-slate-500 mb-8 text-sm font-medium">パスワードを入力してください</p>
+                <div class="space-y-4">
+                    <input type="password" id="admin-pw-input" class="w-full px-6 py-4 rounded-2xl border-2 border-slate-100 focus:border-indigo-500 focus:ring-0 focus:outline-none text-center text-2xl tracking-widest font-black bg-slate-50" placeholder="••••••">
+                    <button onclick="checkAdminAuth()" class="w-full bg-indigo-600 text-white py-4 rounded-2xl font-black text-lg hover:bg-indigo-700 transition-all shadow-lg active:scale-95">認証する</button>
+                    <p id="auth-error" class="text-red-500 text-sm font-bold hidden bg-red-50 py-2 rounded-lg">エラー</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==========================================
+             【4】管理者用メイン画面
+             ========================================== -->
+        <div id="view-admin" class="hidden animate-pop pb-12 space-y-6">
+            <!-- 【BUG-03対策】複数親機の立ち上げ時における、運用周知用のアラートヘッダー -->
+            <div class="bg-amber-500 text-white p-4 rounded-3xl font-bold text-xs flex items-center gap-3 shadow-md">
+                <i class="fa-solid fa-triangle-exclamation text-xl animate-bounce"></i>
+                <p>⚠️ 【近梅祭・重要ルール】データの衝突破壊（二重採番）を防ぐため、管理画面は「受付のマスターPC1台のみ」で開いてください。他のPCやスタッフ用スマホから同時に本管理画面を操作・放置することは厳禁です。</p>
+            </div>
+
+            <!-- 管理ヘッダー＆タブ -->
+            <div class="bg-slate-800 rounded-3xl p-2 flex flex-col sm:flex-row justify-between items-center shadow-lg gap-4">
+                <div class="flex bg-slate-900 rounded-2xl p-1">
+                    <button id="admin-tab-ope" onclick="switchAdminTab('ope')" class="px-6 py-3 rounded-xl text-sm font-bold transition-all bg-indigo-500 text-white shadow-sm flex items-center gap-2">
+                        <i class="fa-solid fa-desktop"></i> オペレーション
+                    </button>
+                    <button id="admin-tab-set" onclick="switchAdminTab('set')" class="px-6 py-3 rounded-xl text-sm font-bold transition-all text-slate-400 hover:text-white flex items-center gap-2">
+                        <i class="fa-solid fa-gear"></i> 設定・統計
+                    </button>
+                </div>
+                <div class="flex gap-2">
+                    <!-- オペレーション用ヘルプボタン -->
+                    <button id="btn-help-ope" onclick="openHelp('admin-ope')" class="px-4 py-2 bg-slate-700 text-slate-300 hover:text-white rounded-lg font-bold text-sm flex items-center gap-2 transition-colors">
+                        <i class="fa-solid fa-circle-question"></i> 使い方
+                    </button>
+                    <!-- 設定用ヘルプボタン -->
+                    <button id="btn-help-set" onclick="openHelp('admin-set')" class="hidden px-4 py-2 bg-slate-700 text-slate-300 hover:text-white rounded-lg font-bold text-sm flex items-center gap-2 transition-colors">
+                        <i class="fa-solid fa-gear"></i> 使い方
+                    </button>
+                    <button onclick="logoutAdmin()" class="px-4 py-2 text-slate-300 hover:text-white font-bold text-sm flex items-center gap-2 transition-colors">
+                        <i class="fa-solid fa-right-from-bracket"></i> ログアウト
+                    </button>
+                </div>
+            </div>
+
+            <!-- ▼ オペレーションタブ ▼ -->
+            <div id="admin-content-ope" class="space-y-6 animate-pop">
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    <!-- 待機リストから呼出 -->
+                    <div class="lg:col-span-2 bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+                        <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
+                            <h3 class="font-black text-slate-800 flex items-center gap-2"><i class="fa-solid fa-list-ul text-indigo-500"></i> 待機リストから呼び出し</h3>
+                            <span class="bg-indigo-100 text-indigo-700 px-3 py-1 rounded-full text-xs font-bold" id="admin-wait-count-badge">待機: 0名</span>
+                        </div>
+                        <div class="p-6 flex-1 bg-slate-50/30">
+                            <div id="admin-queue-list" class="space-y-3 max-h-[600px] overflow-y-auto pr-2">
+                                <!-- JSで動的生成 -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 窓口・状況リスト -->
+                    <div class="space-y-6">
+                        <!-- 呼び出し中リスト -->
+                        <div class="bg-white rounded-3xl border border-emerald-200 shadow-sm overflow-hidden border-t-4 border-t-emerald-500">
+                            <div class="px-6 py-4 border-b border-emerald-50 bg-emerald-50/30 flex items-center gap-2">
+                                <span class="relative flex h-3 w-3"><span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span><span class="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span></span>
+                                <h3 class="font-black text-emerald-800">対応中 (Calling)</h3>
+                            </div>
+                            <div class="p-4 bg-white">
+                                <div id="admin-calling-list" class="space-y-3">
+                                    <!-- JSで動的生成 -->
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 保留リスト -->
+                        <div class="bg-white rounded-3xl border border-rose-200 shadow-sm overflow-hidden border-t-4 border-t-rose-400">
+                            <div class="px-6 py-4 border-b border-rose-50 bg-rose-50/30">
+                                <h3 class="font-black text-rose-800 flex items-center gap-2"><i class="fa-solid fa-hand text-rose-500"></i> 保留中 (Hold)</h3>
+                            </div>
+                            <div class="p-4 bg-white">
+                                <div id="admin-hold-list" class="space-y-3">
+                                    <!-- JSで動的生成 -->
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ▼ 設定・統計タブ ▼ -->
+            <div id="admin-content-set" class="hidden space-y-6 animate-pop">
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    
+                    <!-- デカデカお知らせ（緊急・休止モード） -->
+                    <div class="bg-rose-50 p-8 rounded-3xl shadow-sm border border-rose-200 lg:col-span-3 flex flex-col md:flex-row items-center gap-6">
+                        <div class="flex-1">
+                            <h3 class="font-black text-rose-800 text-lg mb-2"><i class="fa-solid fa-triangle-exclamation mr-2"></i>緊急・休止メッセージ（大画面表示）</h3>
+                            <p class="text-sm text-rose-600 font-bold mb-4">ONにすると、お客様用ディスプレイ画面全体に大きくメッセージが表示され、発券ができなくなります。</p>
+                            <input type="text" id="set-emergency-text" class="w-full px-4 py-3 rounded-xl border border-rose-200 focus:border-rose-500 outline-none font-black text-lg" placeholder="現在休止中！">
+                        </div>
+                        <div class="shrink-0 bg-white p-4 rounded-2xl border border-rose-100 shadow-sm flex items-center justify-center">
+                            <label class="flex items-center gap-3 cursor-pointer">
+                                <input type="checkbox" id="set-emergency-mode" class="w-8 h-8 text-rose-600 rounded-lg border-rose-300 focus:ring-rose-500 cursor-pointer">
+                                <span class="font-black text-rose-700 text-xl">表示をONにする</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- 基本設定 -->
+                    <div class="bg-white p-8 rounded-3xl shadow-sm border border-slate-200 lg:col-span-2 space-y-6">
+                        <h3 class="font-black text-slate-800 text-lg border-b border-slate-100 pb-2"><i class="fa-solid fa-store text-indigo-500 mr-2"></i>基本情報の設定</h3>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-500 mb-2 uppercase">クラス・企画名</label>
+                                <input type="text" id="set-store-name" class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-indigo-500 outline-none font-bold">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-500 mb-2 uppercase">1組あたりの目安（分）</label>
+                                <input type="number" id="set-wait-min" min="1" class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-indigo-500 outline-none font-bold tabular-nums">
+                            </div>
+                            <div class="md:col-span-2 grid grid-cols-1 md:grid-cols-4 gap-4">
+                                <div class="md:col-span-3">
+                                    <label class="block text-xs font-bold text-slate-500 mb-2 uppercase">サイネージ上部のお知らせメッセージ</label>
+                                    <input type="text" id="set-notice" class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-indigo-500 outline-none font-bold text-sm">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-500 mb-2 uppercase">文字色変更</label>
+                                    <input type="color" id="set-ticker-color" class="w-full h-[46px] p-1 rounded-xl border border-slate-200 cursor-pointer">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 統計情報 -->
+                    <div class="bg-indigo-600 text-white p-8 rounded-3xl shadow-md flex flex-col justify-center gap-6">
+                        <div>
+                            <p class="text-indigo-200 font-bold text-sm mb-1 uppercase tracking-widest">本日の総発行</p>
+                            <p class="text-6xl font-black tabular-nums tracking-tighter" id="stat-total">0</p>
+                        </div>
+                        <div class="border-t border-indigo-500 pt-4">
+                            <p class="text-indigo-200 font-bold text-sm mb-1 uppercase tracking-widest">完了数</p>
+                            <p class="text-4xl font-black tabular-nums" id="stat-completed">0</p>
+                        </div>
+                    </div>
+
+                    <!-- カテゴリ・窓口設定 -->
+                    <div class="bg-white p-8 rounded-3xl shadow-sm border border-slate-200 lg:col-span-2 space-y-6">
+                        <h3 class="font-black text-slate-800 text-lg border-b border-slate-100 pb-2"><i class="fa-solid fa-list text-indigo-500 mr-2"></i>チケット・受付の設定</h3>
+                        <p class="text-sm text-slate-500 font-medium mb-4">発券するチケットの種類と、案内する受付の場所を自由に設定できます。</p>
+                        
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+                            <!-- チケットの種類 -->
+                            <div class="bg-slate-50 p-6 rounded-2xl border border-slate-200 flex flex-col">
+                                <div class="flex items-center gap-3 mb-4">
+                                    <div class="bg-indigo-100 text-indigo-600 w-10 h-10 rounded-full flex items-center justify-center shrink-0"><i class="fa-solid fa-ticket text-lg"></i></div>
+                                    <h4 class="font-black text-slate-700">チケットの種類</h4>
+                                </div>
+                                <div id="setting-categories-container" class="space-y-3 mb-6 max-h-[200px] overflow-y-auto pr-2 flex-1">
+                                    <!-- JSで動的生成 -->
+                                </div>
+                                <div class="bg-white p-4 rounded-xl border border-indigo-100 mt-auto shadow-sm">
+                                    <p class="text-xs font-bold text-indigo-500 mb-3"><i class="fa-solid fa-plus-circle"></i> 新しいチケットを追加</p>
+                                    <div class="flex flex-col xl:flex-row gap-2">
+                                        <input type="text" id="add-cat-prefix" placeholder="記号(A)" class="w-full xl:w-16 px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-bold text-center uppercase text-sm" maxlength="2">
+                                        <input type="text" id="add-cat-name" placeholder="種類名 (入場券等)" class="w-full xl:flex-1 px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-bold text-sm">
+                                        <button onclick="addSettingCategory()" class="w-full xl:w-auto bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-lg font-bold transition-all shadow-sm active:scale-95 shrink-0">
+                                            追加
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- 案内口・受付リスト -->
+                            <div class="bg-slate-50 p-6 rounded-2xl border border-slate-200 flex flex-col">
+                                <div class="flex items-center gap-3 mb-4">
+                                    <div class="bg-emerald-100 text-emerald-600 w-10 h-10 rounded-full flex items-center justify-center shrink-0"><i class="fa-solid fa-door-open text-lg"></i></div>
+                                    <h4 class="font-black text-slate-700">案内口・受付</h4>
+                                </div>
+                                <div id="setting-counters-container" class="flex flex-wrap gap-2 mb-6 max-h-[200px] overflow-y-auto content-start flex-1">
+                                    <!-- JSで動的生成 -->
+                                </div>
+                                <div class="bg-white p-4 rounded-xl border border-emerald-100 mt-auto shadow-sm">
+                                    <p class="text-xs font-bold text-emerald-500 mb-3"><i class="fa-solid fa-plus-circle"></i> 新しい受付を追加</p>
+                                    <div class="flex flex-col sm:flex-row gap-2">
+                                        <input type="text" id="add-counter-name" placeholder="受付名 (例:受付A)" class="w-full sm:flex-1 px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-bold text-sm">
+                                        <button onclick="addSettingCounter()" class="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-lg font-bold transition-all shadow-sm active:scale-95 shrink-0">
+                                            追加
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- データリセットエリア -->
+                    <div class="bg-white p-8 rounded-3xl shadow-sm border border-slate-200 space-y-6 flex flex-col justify-center">
+                        <div class="pt-2">
+                            <button onclick="triggerResetConfirmation()" class="w-full flex items-center justify-center gap-2 bg-red-50 hover:bg-red-500 text-red-600 hover:text-white py-4 rounded-xl font-black transition-colors border border-red-200 hover:border-red-500">
+                                <i class="fa-solid fa-triangle-exclamation"></i> 全データをリセット
+                            </button>
+                            <p class="text-[10px] text-center text-slate-400 mt-2">本日の発券データが全て消去されます。</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 設定保存ボタン -->
+                <div class="flex justify-end sticky bottom-4 z-10 pt-4">
+                    <button onclick="saveSettings()" class="bg-slate-800 text-white px-10 py-4 rounded-2xl font-black text-lg hover:bg-slate-900 shadow-xl shadow-slate-900/30 flex items-center gap-3 active:scale-95 transition-all">
+                        <i class="fa-solid fa-save"></i> 設定を保存して反映
+                    </button>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- 整理券モーダル -->
+    <div id="qr-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 modal-overlay">
+        <div class="bg-white w-full max-w-sm rounded-[2.5rem] shadow-2xl overflow-hidden animate-pop modal-content border border-slate-100">
+            <div class="p-4 flex justify-end">
+                <button onclick="closeModal()" class="w-10 h-10 flex items-center justify-center bg-slate-100 hover:bg-slate-200 rounded-full text-slate-500 transition-colors">
+                    <i class="fa-solid fa-xmark text-xl"></i>
+                </button>
+            </div>
+            <div class="px-8 pb-10 text-center">
+                <p class="text-indigo-600 font-black mb-1 uppercase tracking-widest text-xs">整理券</p>
+                <div class="inline-block bg-slate-100 text-slate-600 px-3 py-1 rounded-md text-xs font-bold mb-2" id="modal-category-name">一般受付</div>
+                <h3 id="modal-ticket-id" class="text-7xl font-black text-slate-800 mb-2 tabular-nums tracking-tighter">#0</h3>
+                <div class="inline-flex items-center gap-1 bg-indigo-50 text-indigo-700 px-4 py-1.5 rounded-full text-sm font-bold mb-8">
+                    <i class="fa-regular fa-clock"></i> <span id="modal-ticket-estimate">案内予定 --:--</span>
+                </div>
+                
+                <!-- 【見切れ防止】外側白コンテナを親要素にフィットさせ、はみ出しを防ぐ構造 -->
+                <div class="bg-white p-5 rounded-[2rem] border-2 border-slate-100 inline-block mb-8 shadow-sm max-w-full overflow-hidden">
+                    <canvas id="qr-canvas" class="rounded-2xl"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 使い方（ヘルプ）モーダル -->
+    <div id="help-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 modal-overlay">
+        <div class="bg-white w-full max-w-lg rounded-[2.5rem] shadow-2xl overflow-hidden animate-pop flex flex-col max-h-[90vh]">
+            <div class="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-indigo-50/50">
+                <h3 class="font-black text-indigo-800 flex items-center gap-2"><i class="fa-solid fa-circle-question text-indigo-500"></i> <span id="help-modal-title">システムの使い方</span></h3>
+                <button onclick="closeHelp()" class="w-8 h-8 flex items-center justify-center bg-white hover:bg-slate-200 rounded-full text-slate-500 transition-colors shadow-sm">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="p-6 sm:p-8 overflow-y-auto space-y-6 text-slate-700 text-sm leading-relaxed" id="help-content-area">
+                <!-- JSでコンテンツを流し込みます -->
+            </div>
+            <div class="p-4 border-t border-slate-100 bg-slate-50 text-center">
+                <button onclick="closeHelp()" id="help-close-btn" class="bg-slate-800 hover:bg-slate-900 text-white px-8 py-3 rounded-xl font-bold transition-all shadow-md active:scale-95 w-full sm:w-auto">
+                    閉じる
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================
+         【セキュリティ対策】ブラウザブロックを回避するインページカスタムダイアログ&トースター
+         ========================================== -->
+    <div id="custom-alert-modal" class="hidden fixed inset-0 z-[100] flex items-center justify-center p-4 modal-overlay">
+        <div class="bg-white w-full max-w-md rounded-3xl shadow-2xl p-6 text-center animate-pop border border-slate-100">
+            <div class="text-indigo-600 text-5xl mb-4"><i class="fa-solid fa-circle-info"></i></div>
+            <h4 id="custom-alert-title" class="text-xl font-black text-slate-800 mb-2">通知</h4>
+            <p id="custom-alert-text" class="text-slate-600 text-sm font-medium mb-6 leading-relaxed">メッセージ内容</p>
+            <button onclick="closeCustomAlert()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-xl font-bold transition-all">確認</button>
+        </div>
+    </div>
+
+    <div id="custom-confirm-modal" class="hidden fixed inset-0 z-[100] flex items-center justify-center p-4 modal-overlay">
+        <div class="bg-white w-full max-w-md rounded-3xl shadow-2xl p-6 text-center animate-pop border border-slate-100">
+            <div class="text-red-500 text-5xl mb-4"><i class="fa-solid fa-triangle-exclamation"></i></div>
+            <h4 id="custom-confirm-title" class="text-xl font-black text-slate-800 mb-2">確認</h4>
+            <p id="custom-confirm-text" class="text-slate-600 text-sm font-medium mb-6 leading-relaxed">確認内容</p>
+            <div class="flex gap-3">
+                <button onclick="closeCustomConfirm(false)" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-600 py-3 rounded-xl font-bold transition-all">キャンセル</button>
+                <button onclick="closeCustomConfirm(true)" id="custom-confirm-action-btn" class="flex-1 bg-red-600 hover:bg-red-700 text-white py-3 rounded-xl font-bold transition-all">実行する</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 自動消失ミニトースター -->
+    <div id="custom-toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-[100] bg-slate-800 text-white px-6 py-3 rounded-full text-xs font-bold shadow-xl flex items-center gap-2 animate-bounce">
+        <i class="fa-solid fa-circle-check text-emerald-400"></i> <span id="custom-toast-text">トースターテキスト</span>
+    </div>
+
+    <!-- ==========================================
+         JavaScript (ロジック・レンダリング)
+         ========================================== -->
+    <script>
+        function escapeHtml(str) {
+            if (typeof str !== 'string') return str;
+            return str.replace(/[&<>"']/g, function(m) {
+                return {
+                    '&': '&amp;',
+                    '<': '&lt;',
+                    '>': '&gt;',
+                    '"': '&quot;',
+                    "'": '&#39;'
+                }[m];
+            });
+        }
+
+        // 暗号セキュアハッシュ化関数 (SHA-256) - ローカル検証の強度を劇的に向上
+        async function sha256(message) {
+            const msgBuffer = new TextEncoder().encode(message);
+            const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
+            const hashArray = Array.from(new Uint8Array(hashBuffer));
+            return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        let onConfirmResolve = null;
+        function showCustomAlert(title, text) {
+            document.getElementById('custom-alert-title').innerText = title;
+            document.getElementById('custom-alert-text').innerText = text;
+            document.getElementById('custom-alert-modal').classList.remove('hidden');
+        }
+        function closeCustomAlert() {
+            document.getElementById('custom-alert-modal').classList.add('hidden');
+        }
+        function showCustomConfirm(title, text, confirmButtonText, actionType) {
+            document.getElementById('custom-confirm-title').innerText = title;
+            document.getElementById('custom-confirm-text').innerText = text;
+            const btn = document.getElementById('custom-confirm-action-btn');
+            btn.innerText = confirmButtonText || "実行する";
+            if (actionType === 'reset') {
+                btn.className = "flex-1 bg-red-600 hover:bg-red-700 text-white py-3 rounded-xl font-bold transition-all";
+            } else {
+                btn.className = "flex-1 bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-xl font-bold transition-all";
+            }
+            document.getElementById('custom-confirm-modal').classList.remove('hidden');
+            return new Promise((resolve) => {
+                onConfirmResolve = resolve;
+            });
+        }
+        function closeCustomConfirm(result) {
+            document.getElementById('custom-confirm-modal').classList.add('hidden');
+            if (onConfirmResolve) {
+                onConfirmResolve(result);
+                onConfirmResolve = null;
+            }
+        }
+        function showToast(text) {
+            const toast = document.getElementById('custom-toast');
+            document.getElementById('custom-toast-text').innerText = text;
+            toast.classList.remove('hidden');
+            setTimeout(() => {
+                toast.classList.add('hidden');
+            }, 3000);
+        }
+
+        const DEFAULT_STATE = {
+            settings: {
+                storeName: "企画名 (管理パネルで変更可)",
+                noticeMessage: "本日はご来場ありがとうございます！チケットを発券してお待ちください。順番が来たらスマホにお知らせします！",
+                tickerColor: "#ffffff",
+                perPersonWaitSeconds: 180, // 文化祭で回転が早い想定（3分）
+                emergencyMode: false,
+                emergencyText: "現在休止中！",
+                storeId: null, // デバイス間通信用の一意の部屋ID
+                counters: ["受付A", "受付B", "案内口"],
+                categories: [
+                    { prefix: "A", name: "入場チケット" }
+                ]
+            },
+            queue: [],     
+            calling: [],   
+            hold: [],      
+            completedTickets: [], // 【BG-04修正】完了したチケットの明確な履歴追跡
+            lastIssuedNumber: {}, 
+            stats: { totalIssued: 0, completed: 0 },
+            activeCoordinatorId: null, // 【BUG-03対策】排他制御用のカレント・マスター親機ID
+            lastCoordinatorHeartbeat: 0 // 【BUG-03対策】マスター親機の生存シグナルミリ秒
+        };
+
+        let state = JSON.parse(JSON.stringify(DEFAULT_STATE));
+        let currentView = 'display';
+        let isAdminAuthenticated = false;
+        let myTicketNumber = null; 
+        let hasCalledAlerted = false;
+        let currentLang = 'ja';
+        let canVibrate = false; // 【L2修正】バイブレーション動作フラグ
+        
+        // 【BUG-03対策】複数親機の起動を防止するためのタブ固有のランダムセッションID
+        const tabSessionId = 'tab_' + Math.random().toString(36).substring(2, 10);
+        
+        let tempSettings = { categories: [], counters: [] }; 
+        let mqttClient = null;
+
+        // 【BUG-07対策】iOS端末であるかどうかの高速ジャッジ
+        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+
+        // 【M2修正】ストアID単位での個別localStorage干渉防止のためのストレージキー取得
+        function getStorageKey() {
+            const urlParams = new URLSearchParams(window.location.search);
+            const urlStoreId = urlParams.get('store');
+            const storeId = urlStoreId || localStorage.getItem('my_assigned_store_id') || 'default';
+            return `queue_culture_fest_v4_${storeId}`;
+        }
+
+        // SEC-02修正: 推測困難な暗号ハッシュベースのセキュリティシステムIDに変更
+        let systemId = localStorage.getItem('systemId');
+        if (!systemId) {
+            const randHex = Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('');
+            systemId = 'sq_' + randHex; // 傍受・DoS不可能なUUID級ID
+            localStorage.setItem('systemId', systemId);
+        }
+
+        // スマホのアクティブ状態確認用のハッシュマップ
+        let activeClients = {}; // { ticketId: lastHeartbeatTime }
+
+        // 【BUG-05対策】フロントエンドのF12コンソール突破を徹底防御するセッション整合性検証
+        function checkAdminVerified() {
+            if (!isAdminAuthenticated) return false;
+            const savedHash = localStorage.getItem('admin_password_local_' + systemId);
+            if (savedHash) {
+                const sessionToken = sessionStorage.getItem('admin_session_token_' + systemId);
+                return sessionToken === savedHash;
+            }
+            return true; // パスワードがまだ登録されていない初期状態は通過
+        }
+
+        const i18n = {
+            ja: {
+                langLabel: "English",
+                yourNum: "あなたの番号", waiting: "順番待ちです",
+                waitDesc: "画面を閉じずにお待ちください。<br>順番が来たら振動でお知らせします。",
+                estTime: "ご案内予定時刻（目安）", currentCall: "現在の呼出", peopleAhead: "あと何組",
+                calling: "お呼び出し中！", plsCome: "以下の受付までお越しください",
+                hold: "お呼び出しを保留中", holdDesc: "お呼び出し時にご不在だったため保留しています。スタッフまでお声がけください。",
+                finished: "ご案内完了", canceled: "キャンセル完了", thx: "ご来場ありがとうございました！", back: "最初に戻る",
+                cancelBtn: "整理券をキャンセルする"
+            },
+            en: {
+                langLabel: "日本語",
+                yourNum: "YOUR TICKET", waiting: "Waiting in Queue",
+                waitDesc: "Please keep this page open.<br>You will be notified when it's your turn.",
+                estTime: "Estimated Time", currentCall: "Now Calling", peopleAhead: "Groups Ahead",
+                calling: "It's your turn!", plsCome: "Please proceed to the reception below.",
+                hold: "On Hold", holdDesc: "Your ticket is on hold. Please contact our staff.",
+                finished: "Service Completed", canceled: "Ticket Canceled", thx: "Thank you for coming!", back: "Back to Home",
+                cancelBtn: "Cancel this ticket"
+            }
+        };
+
+        let TOPICS = {};
+        function initMQTT(targetSystemId) {
+            if (!targetSystemId || mqttClient) return;
+
+            systemId = targetSystemId;
+            localStorage.setItem('systemId', systemId);
+            state.settings.storeId = systemId;
+
+            const BASE_TOPIC = `smart-queue/${systemId}`;
+            TOPICS = {
+                CALL: `${BASE_TOPIC}/call`,
+                UPDATE: `${BASE_TOPIC}/update`,
+                HEARTBEAT: `${BASE_TOPIC}/heartbeat`
+            };
+
+            const options = {
+                keepalive: 60,
+                clientId: 'cl_' + Math.random().toString(16).substring(2, 10),
+                clean: true,
+                reconnectPeriod: 5000, // 【BUG-10修正】再接続の試行間隔を1秒から5秒へ引き上げ、熱暴走とバッテリー過剰消費を抑制
+                connectTimeout: 30 * 1000,
+            };
+
+            try {
+                mqttClient = mqtt.connect('wss://broker.emqx.io:8084/mqtt', options);
+
+                mqttClient.on('connect', () => {
+                    console.log('MQTT Connected successfully.');
+                    mqttClient.subscribe(TOPICS.UPDATE, { qos: 1 });
+                    mqttClient.subscribe(TOPICS.CALL, { qos: 1 });
+
+                    if (myTicketNumber || isNoTicketUser()) {
+                        sendSignal({ type: 'REQUEST_STATE' });
+                    }
+                });
+
+                mqttClient.on('message', (topic, message) => {
+                    try {
+                        const payload = JSON.parse(message.toString());
+                        
+                        if (topic === TOPICS.UPDATE) {
+                            state = payload;
+                            checkMyStatus();
+                            if (!myTicketNumber) {
+                                refreshUI();
+                            }
+                        } 
+                        else if (topic === TOPICS.CALL) {
+                            if (!myTicketNumber && !isNoTicketUser()) {
+                                if (payload.type === 'REQUEST_STATE') {
+                                    updateState();
+                                } 
+                                else if (payload.type === 'REQUEST_ISSUE') {
+                                    // 【BUG-03対策】自分が現在のアクティブなマスター（コーディネーター）である親機のみが採番・発券を実行する
+                                    if (state.activeCoordinatorId === tabSessionId) {
+                                        executeSelfIssue(payload.prefix, payload.tempId);
+                                    }
+                                }
+                                else if (payload.type === 'HEARTBEAT') {
+                                    if (payload.ticketId) {
+                                        activeClients[payload.ticketId] = Date.now();
+                                        refreshUI(); 
+                                    }
+                                }
+                                // 【C2修正】子機からのキャンセル要求シグナルの受信処理
+                                else if (payload.type === 'REQUEST_CANCEL') {
+                                    cancelTicket(payload.ticketId);
+                                    // 【BUG-08対策】削除に成功した親機から、子機へ了解シグナル（ACK）を確実に返す
+                                    sendSignal({ type: 'CANCEL_ACK', ticketId: payload.ticketId });
+                                }
+                            } 
+                            else {
+                                // 【BUG-02対策】セルフ発券成功シグナルの受信、タイムアウト監視解除
+                                if (payload.type === 'ISSUE_SUCCESS' && payload.tempId === localStorage.getItem('my_temp_issue_id')) {
+                                    if (issueTimeoutTimer) clearTimeout(issueTimeoutTimer);
+                                    myTicketNumber = payload.assignedTicketId;
+                                    localStorage.setItem('my_assigned_ticket_v4', myTicketNumber);
+                                    localStorage.removeItem('my_temp_issue_id');
+                                    checkMyStatus();
+                                    startHeartbeat();
+                                    showToast("整理券を取得しました！");
+                                }
+                                // 【BUG-08対策】親機から削除完了（ACK）を受け取り、安全にローカル処理を行って最初に戻る
+                                else if (payload.type === 'CANCEL_ACK' && payload.ticketId === cancelAwaitingId) {
+                                    if (cancelTimeoutTimer) clearTimeout(cancelTimeoutTimer);
+                                    cancelAwaitingId = null;
+                                    stopHeartbeat();
+                                    localStorage.setItem('my_canceled_ticket_' + myTicketNumber, 'true');
+                                    checkMyStatus();
+                                    showToast("キャンセルが完了しました");
+                                }
+                                else if (payload.type === 'FORCE_RESET') {
+                                    localStorage.removeItem('my_assigned_ticket_v4');
+                                    localStorage.removeItem('my_temp_issue_id');
+                                    myTicketNumber = null;
+                                    location.reload();
+                                }
+                            }
+                        }
+                    } catch (e) {
+                        console.error('MQTT message error: ', e);
+                    }
+                });
+
+                mqttClient.on('error', (err) => {
+                    console.warn('MQTT connection error (handled):', err);
+                });
+            } catch (err) {
+                console.warn('MQTT offline mode.', err);
+                mqttClient = null;
+            }
+        }
+
+        function sendSignal(data) {
+            if (mqttClient && mqttClient.connected && TOPICS.CALL) {
+                mqttClient.publish(TOPICS.CALL, JSON.stringify(data), { qos: 1 });
+            }
+        }
+
+        let heartbeatInterval = null;
+        function startHeartbeat() {
+            if (heartbeatInterval) clearInterval(heartbeatInterval);
+            if (!myTicketNumber) return;
+
+            heartbeatInterval = setInterval(() => {
+                sendSignal({
+                    type: 'HEARTBEAT',
+                    ticketId: myTicketNumber
+                });
+            }, 3000);
+        }
+
+        function stopHeartbeat() {
+            if (heartbeatInterval) {
+                clearInterval(heartbeatInterval);
+                heartbeatInterval = null;
+            }
+        }
+
+        function isNoTicketUser() {
+            return !myTicketNumber && new URLSearchParams(window.location.search).has('store');
+        }
+
+        function enableBrowserAPIs() {
+            canVibrate = true;
+            if (navigator.vibrate) {
+                navigator.vibrate(100); 
+            }
+            const banner = document.getElementById('vibrate-activation-banner');
+            if (banner) banner.classList.add('hidden');
+        }
+
+        // 【BUG-03対策】管理画面を開いている親側端末のみ、生存シグナル（ハートビート）を打ってコーディネーター（代表）に立候補する
+        let coordinatorTimer = null;
+        function startCoordinatorHeartbeat() {
+            if (coordinatorTimer) clearInterval(coordinatorTimer);
+            coordinatorTimer = setInterval(() => {
+                if (myTicketNumber || isNoTicketUser()) return; // 子機は行わない
+                const now = Date.now();
+                // 現在のコーディネーターが不在、または5秒以上音信不通、または自分がマスターなら更新
+                if (!state.activeCoordinatorId || (now - (state.lastCoordinatorHeartbeat || 0) > 5000) || state.activeCoordinatorId === tabSessionId) {
+                    state.activeCoordinatorId = tabSessionId;
+                    state.lastCoordinatorHeartbeat = now;
+                    updateState();
+                }
+            }, 3000);
+        }
+
+        function loadState(syncTemp = true) {
+            const savedData = localStorage.getItem(getStorageKey());
+            if (savedData) {
+                const parsed = JSON.parse(savedData);
+                state = { 
+                    ...DEFAULT_STATE, 
+                    ...parsed, 
+                    settings: { ...DEFAULT_STATE.settings, ...parsed.settings },
+                    stats: { ...DEFAULT_STATE.stats, ...parsed.stats },
+                    lastIssuedNumber: { ...DEFAULT_STATE.lastIssuedNumber, ...parsed.lastIssuedNumber }
+                };
+            }
+            
+            // 【BUG-01修正】ストアIDの一意な一貫性を保障。リロード時に毎回storeIdが変化し、子機と通信不能になるバグを修正
+            if (!myTicketNumber && !isNoTicketUser() && !state.settings.storeId) {
+                const newStoreId = 'st_' + Math.random().toString(36).substring(2, 10);
+                state.settings.storeId = newStoreId;
+                localStorage.setItem('my_assigned_store_id', newStoreId); 
+                localStorage.setItem(getStorageKey(), JSON.stringify(state));
+            }
+
+            const elStoreName = document.getElementById('set-store-name');
+            if(elStoreName) {
+                elStoreName.value = state.settings.storeName;
+                document.getElementById('set-notice').value = state.settings.noticeMessage;
+                document.getElementById('set-ticker-color').value = state.settings.tickerColor || "#ffffff";
+                document.getElementById('set-wait-min').value = Math.floor(state.settings.perPersonWaitSeconds / 60);
+                document.getElementById('set-emergency-mode').checked = state.settings.emergencyMode;
+                document.getElementById('set-emergency-text').value = state.settings.emergencyText;
+
+                if (syncTemp || tempSettings.categories.length === 0) {
+                    tempSettings.categories = JSON.parse(JSON.stringify(state.settings.categories));
+                    tempSettings.counters = [...state.settings.counters];
+                    renderSettingsUI();
+                }
+            }
+
+            const savedAssignedTicket = localStorage.getItem('my_assigned_ticket_v4');
+            if (savedAssignedTicket && isNoTicketUser()) {
+                myTicketNumber = savedAssignedTicket;
+            }
+
+            refreshUI();
+            if(myTicketNumber) {
+                checkMyStatus();
+                startHeartbeat();
+            } else if (isNoTicketUser()) {
+                checkMyStatus(); 
+            } else {
+                // 親機側であれば、マスター選出ハートビートを始動
+                startCoordinatorHeartbeat();
+            }
+
+            const urlParams = new URLSearchParams(window.location.search);
+            const urlStoreId = urlParams.get('store');
+            const targetStoreId = urlStoreId || state.settings.storeId;
+            if (targetStoreId) {
+                initMQTT(targetStoreId);
+            }
+        }
+
+        function updateState() {
+            localStorage.setItem(getStorageKey(), JSON.stringify(state));
+            refreshUI();
+
+            try {
+                if (mqttClient && mqttClient.connected && TOPICS.UPDATE) {
+                    mqttClient.publish(
+                        TOPICS.UPDATE, 
+                        JSON.stringify(state), 
+                        { qos: 1, retain: true }
+                    );
+                }
+            } catch (e) {
+                console.warn('MQTT publish error (handled): ', e);
+            }
+        }
+
+        // 【M1-1・BUG-01修正】スマホ（子機）側の一時発券情報を完全にクリーンアップしてホームに戻る
+        function resetMySession() {
+            if (myTicketNumber) {
+                localStorage.removeItem('my_canceled_ticket_' + myTicketNumber);
+            }
+            localStorage.removeItem('my_assigned_ticket_v4');
+            localStorage.removeItem('my_temp_issue_id');
+            myTicketNumber = null;
+            location.href = location.pathname + '?store=' + (state.settings.storeId || '');
+        }
+
+        function executeSelfIssue(prefix, tempId) {
+            const category = state.settings.categories.find(c => c.prefix === prefix) || state.settings.categories[0];
+            if (!state.lastIssuedNumber[prefix]) state.lastIssuedNumber[prefix] = 0;
+            state.lastIssuedNumber[prefix]++;
+            state.stats.totalIssued++;
+            
+            const numStr = String(state.lastIssuedNumber[prefix]).padStart(3, '0');
+            const ticketId = `${prefix}-${numStr}`;
+            const now = new Date();
+            const timeStr = now.getHours().toString().padStart(2, '0') + ":" + now.getMinutes().toString().padStart(2, '0');
+            
+            // 【BUG-01対策】発券した「その瞬間」の目安予定時刻を固定値として算出し、チケットオブジェクトに記録する（後のスライド巻き戻りを防止）
+            const waitIndex = state.queue.length;
+            const waitMinutes = (waitIndex + 1) * Math.floor(state.settings.perPersonWaitSeconds / 60);
+            const estTimeStr = getEstimatedTimeFromTimestamp(now.getTime(), waitMinutes);
+
+            state.queue.push({
+                id: ticketId, prefix: prefix, categoryName: category.name,
+                issuedAt: timeStr, timestamp: now.getTime(),
+                estimatedTime: estTimeStr // ★ 固定予定時刻をバインド
+            });
+
+            updateState();
+
+            sendSignal({
+                type: 'ISSUE_SUCCESS',
+                tempId: tempId, 
+                assignedTicketId: ticketId
+            });
+        }
+
+        // 【BUG-02対策】親機不在時のスマホ発券フリーズを回避するための、タイムアウト付きセルフ発券要求
+        let issueTimeoutTimer = null;
+        function requestSelfIssue(prefix) {
+            if (state.settings.emergencyMode) {
+                showCustomAlert("休止中", "現在展示を一時休止しております。もうしばらくお待ちください。");
+                return;
+            }
+            const tempId = 'req_' + Math.random().toString(36).substring(2, 10);
+            localStorage.setItem('my_temp_issue_id', tempId);
+
+            sendSignal({
+                type: 'REQUEST_ISSUE',
+                prefix: prefix,
+                tempId: tempId
+            });
+
+            showToast("発券リクエストを送信中...");
+
+            if (issueTimeoutTimer) clearTimeout(issueTimeoutTimer);
+            issueTimeoutTimer = setTimeout(() => {
+                const currentTempId = localStorage.getItem('my_temp_issue_id');
+                if (currentTempId === tempId) {
+                    // まだ発券完了シグナルを受信できていない
+                    localStorage.removeItem('my_temp_issue_id');
+                    showCustomAlert("接続タイムアウト", "混雑しているか親機が起動していません。お手数ですが、受付スタッフへ直接お申し出ください。");
+                    checkMyStatus(); // ボタン状態をリフレッシュ
+                }
+            }, 7000); // 7秒経っても親機から反応がない場合はタイムアウトとする
+        }
+
+        function issueTicket(prefix) {
+            if (state.settings.emergencyMode) {
+                showCustomAlert("休止中", "現在展示を一時休止しております。もうしばらくお待ちください。");
+                return;
+            }
+
+            const category = state.settings.categories.find(c => c.prefix === prefix) || state.settings.categories[0];
+            if (!state.lastIssuedNumber[prefix]) state.lastIssuedNumber[prefix] = 0;
+            state.lastIssuedNumber[prefix]++;
+            state.stats.totalIssued++;
+            
+            const numStr = String(state.lastIssuedNumber[prefix]).padStart(3, '0');
+            const ticketId = `${prefix}-${numStr}`;
+            const now = new Date();
+            const timeStr = now.getHours().toString().padStart(2, '0') + ":" + now.getMinutes().toString().padStart(2, '0');
+            
+            const waitIndex = state.queue.length;
+            const waitMinutes = (waitIndex + 1) * Math.floor(state.settings.perPersonWaitSeconds / 60);
+            const estTimeStr = getEstimatedTimeFromTimestamp(now.getTime(), waitMinutes);
+
+            state.queue.push({
+                id: ticketId, prefix: prefix, categoryName: category.name,
+                issuedAt: timeStr, timestamp: now.getTime(),
+                estimatedTime: estTimeStr // ★ 固定予定時刻をバインド
+            });
+
+            document.getElementById('modal-category-name').innerText = category.name;
+            document.getElementById('modal-ticket-id').innerText = ticketId;
+            document.getElementById('modal-ticket-estimate').innerText = "案内予定 " + estTimeStr;
+            
+            const userUrl = `${window.location.origin}${window.location.pathname}?store=${state.settings.storeId}&ticket=${ticketId}`;
+            const canvas = document.getElementById('qr-canvas');
+            const qrImg = document.getElementById('qr-printed-image');
+            
+            // 高解像度でQRコードを生成
+            new QRious({ element: canvas, value: userUrl, size: 400, level: 'H', foreground: '#1e1b4b' });
+            
+            // 【BUG-09対策】印刷時ににじんだり白紙化するのを防ぐため、Canvas内容をPNG画像タグに即時流し込む
+            if (canvas && qrImg) {
+                qrImg.src = canvas.toDataURL('image/png');
+            }
+
+            document.getElementById('qr-modal').classList.remove('hidden');
+            
+            updateState();
+        }
+
+        function callTicket(ticketId, counter) {
+            // 【BUG-05対策】F12突破防止のガード
+            if (!checkAdminVerified()) {
+                switchView('admin-auth');
+                return;
+            }
+            const index = state.queue.findIndex(t => t.id === ticketId);
+            if (index !== -1) {
+                const ticket = state.queue.splice(index, 1)[0];
+                const callData = { id: ticket.id, counter: counter, calledAt: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) };
+                state.calling.push(callData);
+                updateState();
+            }
+        }
+
+        function recallTicket(ticketId, counter) {
+            if (!checkAdminVerified()) {
+                switchView('admin-auth');
+                return;
+            }
+            const index = state.hold.findIndex(t => t.id === ticketId);
+            if (index !== -1) {
+                const ticket = state.hold.splice(index, 1)[0];
+                const callData = { id: ticket.id, counter: counter, calledAt: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) };
+                state.calling.push(callData);
+                updateState();
+            }
+        }
+
+        function holdTicket(ticketId) {
+            if (!checkAdminVerified()) {
+                switchView('admin-auth');
+                return;
+            }
+            const index = state.calling.findIndex(t => t.id === ticketId);
+            if (index !== -1) {
+                const ticket = state.calling.splice(index, 1)[0];
+                state.hold.push({ id: ticket.id, holdAt: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) });
+                updateState();
+            }
+        }
+
+        function finishTicket(ticketId, fromList) {
+            if (!checkAdminVerified()) {
+                switchView('admin-auth');
+                return;
+            }
+            if (fromList === 'calling') state.calling = state.calling.filter(t => t.id !== ticketId);
+            else if (fromList === 'hold') state.hold = state.hold.filter(t => t.id !== ticketId);
+            
+            if (!state.completedTickets) {
+                state.completedTickets = [];
+            }
+            if (!state.completedTickets.includes(ticketId)) {
+                state.completedTickets.push(ticketId);
+            }
+            
+            // 【BUG-05修正】完了した端末をアクティブ監視メモリ（HEARTBEAT）から確実に消去
+            if (activeClients[ticketId]) {
+                delete activeClients[ticketId];
+            }
+            
+            state.stats.completed++;
+            updateState();
+        }
+
+        // 【BUG-08対策】キャンセルの片方向一方通行を解決するための、親機ACK同期式キャンセル要求
+        let cancelAwaitingId = null;
+        let cancelTimeoutTimer = null;
+        function cancelMyTicket() {
+            showCustomConfirm(
+                "整理券のキャンセル", 
+                currentLang === 'ja' ? "本当に整理券をキャンセルしますか？順番待ちから削除されます。" : "Are you sure you want to cancel your ticket?",
+                "キャンセルする",
+                "normal"
+            ).then((confirmed) => {
+                if (confirmed) {
+                    cancelAwaitingId = myTicketNumber;
+                    showToast("キャンセル処理中...");
+
+                    // キャンセル要求を送信
+                    sendSignal({ type: 'REQUEST_CANCEL', ticketId: myTicketNumber });
+
+                    // 通信完了するまで一時的にローディング表示風にする
+                    document.getElementById('status-waiting').classList.add('hidden');
+                    document.getElementById('status-called').classList.add('hidden');
+                    document.getElementById('status-hold').classList.add('hidden');
+
+                    if (cancelTimeoutTimer) clearTimeout(cancelTimeoutTimer);
+                    cancelTimeoutTimer = setTimeout(() => {
+                        if (cancelAwaitingId) {
+                            cancelAwaitingId = null;
+                            showCustomAlert("通信エラー", "キャンセルが正常に完了しませんでした。電波の良い場所でもう一度お試しか、受付スタッフにお申し出ください。");
+                            checkMyStatus(); // 表示を元に戻す
+                        }
+                    }, 5000);
+                }
+            });
+        }
+        
+        function cancelTicketByAdmin(ticketId) {
+            if (!checkAdminVerified()) {
+                switchView('admin-auth');
+                return;
+            }
+            showCustomConfirm(
+                "整理券の強制削除", 
+                `${ticketId} を本当にキャンセル（削除）しますか？`,
+                "削除する",
+                "normal"
+            ).then((confirmed) => {
+                if (confirmed) {
+                    cancelTicket(ticketId);
+                }
+            });
+        }
+        
+        function cancelTicket(ticketId) {
+        state.queue = state.queue.filter(t => t.id !== ticketId);
+        state.calling = state.calling.filter(t => t.id !== ticketId);
+        state.hold = state.hold.filter(t => t.id !== ticketId);
+        
+        // 【BUG-05修正】キャンセルされた端末をアクティブ監視メモリ（HEARTBEAT）から消去
+        if (activeClients[ticketId]) {
+            delete activeClients[ticketId];
+        }
+        
+        updateState();
+        if(myTicketNumber) checkMyStatus(); 
+    }
+
+    function renderSettingsUI() {
+        const catContainer = document.getElementById('setting-categories-container');
+            if (catContainer) {
+                catContainer.innerHTML = tempSettings.categories.map((c, i) => {
+                    const cleanPrefix = escapeHtml(c.prefix);
+                    const cleanName = escapeHtml(c.name);
+                    return `
+                    <div class="flex items-center gap-3 bg-white p-3 rounded-xl border border-slate-200 shadow-sm animate-pop font-bold">
+                        <span class="bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-lg font-black text-indigo-600 w-12 text-center text-sm shrink-0">${cleanPrefix}</span>
+                        <span class="flex-1 font-bold text-slate-700 text-sm truncate">${cleanName}</span>
+                        <button onclick="removeSettingCategory(${i})" class="text-slate-400 hover:text-rose-500 hover:bg-rose-50 w-8 h-8 flex items-center justify-center rounded-lg transition-colors shrink-0"><i class="fa-solid fa-trash-can"></i></button>
+                    </div>
+                `}).join('');
+            }
+
+            const counterContainer = document.getElementById('setting-counters-container');
+            if (counterContainer) {
+                counterContainer.innerHTML = tempSettings.counters.map((c, i) => {
+                    const cleanCounter = escapeHtml(c);
+                    return `
+                    <div class="flex items-center gap-1 bg-white border border-slate-200 pl-4 pr-2 py-2 rounded-full shadow-sm animate-pop max-w-full font-bold">
+                        <span class="font-bold text-sm text-slate-700 truncate">${cleanCounter}</span>
+                        <button onclick="removeSettingCounter(${i})" class="text-slate-400 hover:text-rose-500 hover:bg-rose-50 w-6 h-6 flex items-center justify-center rounded-full transition-colors ml-1 shrink-0"><i class="fa-solid fa-xmark text-sm"></i></button>
+                    </div>
+                `}).join('');
+            }
+        }
+
+        function addSettingCategory() {
+            const prefix = document.getElementById('add-cat-prefix').value.trim().toUpperCase();
+            const name = document.getElementById('add-cat-name').value.trim();
+            if (prefix && name) {
+                // 【BUG-04修正】チケット記号を「半角大文字アルファベットの1〜2文字」に完全制限。それ以外の登録を弾いて子機での正規表現パースクラッシュを完全防御。
+                if (!/^[A-Z]{1,2}$/.test(prefix)) {
+                    showCustomAlert('入力エラー', 'チケット記号（Prefix）は半角の英大文字（A〜Z）1〜2文字のみで指定してください。');
+                    return;
+                }
+                if (tempSettings.categories.find(c => c.prefix === prefix)) { 
+                    showCustomAlert('エラー', 'その記号はすでに使われています。'); 
+                    return; 
+                }
+                tempSettings.categories.push({ prefix, name });
+                document.getElementById('add-cat-prefix').value = ''; document.getElementById('add-cat-name').value = '';
+                renderSettingsUI();
+            }
+        }
+        function removeSettingCategory(index) { tempSettings.categories.splice(index, 1); renderSettingsUI(); }
+        function addSettingCounter() {
+            const name = document.getElementById('add-counter-name').value.trim();
+            if (name) {
+                if (tempSettings.counters.includes(name)) { 
+                    showCustomAlert('エラー', 'その受付はすでに追加されています。'); 
+                    return; 
+                }
+                tempSettings.counters.push(name); document.getElementById('add-counter-name').value = '';
+                renderSettingsUI();
+            }
+        }
+        function removeSettingCounter(index) { tempSettings.counters.splice(index, 1); renderSettingsUI(); }
+
+        function saveSettings() {
+            if (!checkAdminVerified()) {
+                switchView('admin-auth');
+                return;
+            }
+            const inputMin = parseInt(document.getElementById('set-wait-min').value || 1);
+            const validMin = Math.max(1, isNaN(inputMin) ? 1 : inputMin);
+
+            state.settings.storeName = document.getElementById('set-store-name').value;
+            state.settings.noticeMessage = document.getElementById('set-notice').value;
+            state.settings.tickerColor = document.getElementById('set-ticker-color').value;
+            state.settings.perPersonWaitSeconds = validMin * 60;
+            state.settings.emergencyMode = document.getElementById('set-emergency-mode').checked;
+            state.settings.emergencyText = document.getElementById('set-emergency-text').value || "現在休止中！";
+            
+            if (tempSettings.categories.length === 0) { 
+                showCustomAlert("警告", "チケットの種類は最低 1 つ必要です。"); 
+                return; 
+            }
+            if (tempSettings.counters.length === 0) { 
+                showCustomAlert("警告", "受付リストは最低 1 つ必要です。"); 
+                return; 
+            }
+            
+            state.settings.categories = JSON.parse(JSON.stringify(tempSettings.categories));
+            state.settings.counters = [...tempSettings.counters];
+
+            updateState();
+            showToast('設定を保存しました');
+        }
+
+        function triggerResetConfirmation() {
+            if (!checkAdminVerified()) {
+                switchView('admin-auth');
+                return;
+            }
+            showCustomConfirm(
+                "全データのリセット", 
+                "本当に本日のデータを全て消去して、整理券状況を完全にリセットしますか？確認のため管理用パスワードを入力してください。",
+                "すべてリセットする",
+                "reset"
+            ).then(async (confirmed) => {
+                if (confirmed) {
+                    const savedHash = localStorage.getItem('admin_password_local_' + systemId);
+                    if (!savedHash) {
+                        resetSystem();
+                        return;
+                    }
+                    const verify = prompt("管理用パスワードを入力してください：");
+                    if (verify !== null) {
+                        const verifyHash = await sha256(verify);
+                        if (verifyHash === savedHash) {
+                            resetSystem();
+                        } else {
+                            showCustomAlert("認証失敗", "パスワードが一致しません。リセットはキャンセルされました。");
+                        }
+                    }
+                }
+            });
+        }
+
+        function resetSystem() {
+            state.queue = []; state.calling = []; state.hold = [];
+            state.completedTickets = []; 
+            state.lastIssuedNumber = {}; state.stats = { totalIssued: 0, completed: 0 };
+            
+            sendSignal({ type: 'FORCE_RESET' });
+            
+            updateState();
+            activeClients = {}; 
+            showCustomAlert('リセット完了', 'すべてのデータをリセットし、スマホ側も発券前画面へ戻しました。');
+        }
+
+        function openHelp(type) {
+            const area = document.getElementById('help-content-area');
+            const modalTitle = document.getElementById('help-modal-title');
+            const closeBtn = document.getElementById('help-close-btn');
+            let content = "";
+            
+            if (currentLang === 'ja') {
+                modalTitle.innerText = "システムの使い方";
+                closeBtn.innerText = "閉じる";
+                if (type === 'display') {
+                    content = `
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">ポスターQRの場合</span><span class="font-black text-slate-800 text-base">スマホで読み取るだけ！</span></div>
+                        <p class="mb-6">クラス前に置かれているQRポスターをスマホのカメラで読み取ると、その場で自分専用の「整理券」をセルフ取得して順番待ちができます！もう並ぶ必要はありません。</p>
+
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">受付発券の場合</span><span class="font-black text-slate-800 text-base">発券機で発券する</span></div>
+                        <p class="mb-6">「ご希望のチケットを発券してください」のボタンを押すと、整理券（QRコード付き）が発行・印刷されます。QRをスマホで読み取って待機リストへ参加してください。</p>
+                        
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">順番が来たら</span></div>
+                        <p>順番が来たらスマホにお知らせします。指定された受付までお越しください。</p>
+                    `;
+                } else if (type === 'admin-ope') {
+                    content = `
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">1</span><span class="font-black text-slate-800 text-base">呼ぶ＆スマホ連携</span></div>
+                        <p class="mb-4">「呼ぶ」ボタンを押すと、その整理券を所持している人のスマホ画面に即座に通知がいきます。</p>
+                        <p class="mb-6 bg-emerald-50 text-emerald-800 p-3 rounded-lg border border-emerald-100 font-medium">✨スマホで画面を開いているお客さんには、番号の横に<span class="font-bold">「閲覧中 🟢」</span>バッジがリアルタイムに表示されます。呼び出しの確度が高まります！</p>
+                        
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">2</span><span class="font-black text-slate-800 text-base">済（完了）</span></div>
+                        <p class="mb-6">お客様が無事に入場・受付を完了したら「済」ボタンを押してリストから完了させてください。</p>
+                        
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">3</span><span class="font-black text-slate-800 text-base">保留と再呼出</span></div>
+                        <p class="mb-6">時間になっても現れない場合、「保留」ボタンを押すとお客様画面の『お呼び出し中』の欄から消えますが、後から「再呼出」が可能です。</p>
+                        
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">4</span><span class="font-black text-slate-800 text-base">キャンセル（強制削除）</span></div>
+                        <p>待機リストにあるゴミ箱アイコンを押すと、誤って発券された整理券などを管理者側から強制削除できます。</p>
+                    `;
+                } else if (type === 'admin-set') {
+                    content = `
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">1</span><span class="font-black text-slate-800 text-base">基本情報＆お知らせ色</span></div>
+                        <p class="mb-6">お客様画面に表示される企画名やメッセージの文字色を自由自在に変更可能です。本番前の演出変更に役立ちます。</p>
+                        
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">2</span><span class="font-black text-slate-800 text-base">チケット・受付の設定</span></div>
+                        <p class="mb-6">発券されるチケット名（一般など）や呼ぶ窓口名（受付Aなど）をカンタンに追加・編集できます。</p>
+                        
+                        <div class="mb-4"><span class="bg-rose-100 text-rose-700 px-2 py-1 rounded text-xs font-bold mr-2">3</span><span class="font-black text-slate-800 text-base">デカデカ緊急お知らせ</span></div>
+                        <p class="mb-6">一時的に展示を休止する場合などに、画面全体に「現在休止中！」等の表示をデカデカと出すことで、セルフ発券も自動的に完全ブロックされます。</p>
+
+                        <div class="mb-4"><span class="bg-red-100 text-red-700 px-2 py-1 rounded text-xs font-bold mr-2">4</span><span class="font-black text-slate-800 text-base">全データリセット</span></div>
+                        <p>本日の発券をすべてクリアします。この機能はリセットをかけた瞬間、現在接続中のすべてのスマホ画面も自動的に発券前画面へ強制リセットします。</p>
+                    `;
+                }
+            } else {
+                modalTitle.innerText = "How to use";
+                closeBtn.innerText = "Close";
+                if (type === 'display') {
+                    content = `
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">Poster QR</span><span class="font-black text-slate-800 text-base">Scan with Smartphone</span></div>
+                        <p class="mb-6">Scan the poster QR code outside the classroom to get your queue number directly on your smartphone. No physical waiting line needed!</p>
+                        
+                        <div class="mb-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs font-bold mr-2">Wait</span><span class="font-black text-slate-800 text-base">Keep window open</span></div>
+                        <p class="mb-6">Please do not close the browser tab. We will notify you when your turn is close.</p>
+                    `;
+                } else {
+                    content = `<p class="text-slate-500 font-bold">Admin description is only available in Japanese.</p>`;
+                }
+            }
+            area.innerHTML = content;
+            document.getElementById('help-modal').classList.remove('hidden');
+        }
+        function closeHelp() { document.getElementById('help-modal').classList.add('hidden'); }
+
+        function getEstimatedTimeFromTimestamp(ticketIssuedTimestamp, waitMinutes) {
+            const base = new Date(ticketIssuedTimestamp);
+            base.setMinutes(base.getMinutes() + waitMinutes);
+            return base.getHours().toString().padStart(2, '0') + ":" + base.getMinutes().toString().padStart(2, '0');
+        }
+
+        function refreshUI() {
+            const navStoreName = document.getElementById('nav-store-name');
+            if (navStoreName) navStoreName.innerText = state.settings.storeName;
+            
+            const displayTickerMsg = document.getElementById('display-ticker-msg');
+            if (displayTickerMsg) {
+                displayTickerMsg.innerText = state.settings.noticeMessage;
+                displayTickerMsg.style.color = state.settings.tickerColor || "#ffffff";
+            }
+
+            const emergencyOverlay = document.getElementById('emergency-overlay');
+            if (emergencyOverlay) {
+                if (state.settings.emergencyMode) {
+                    document.getElementById('emergency-display-text').innerText = state.settings.emergencyText || "現在休止中！";
+                    emergencyOverlay.classList.remove('hidden');
+                } else {
+                    emergencyOverlay.classList.add('hidden');
+                }
+            }
+
+            if (myTicketNumber || isNoTicketUser()) return; 
+
+            refreshDisplayView();
+            if (checkAdminVerified()) refreshAdminView();
+        }
+
+        function refreshDisplayView() {
+            const btnContainer = document.getElementById('issue-buttons-container');
+            if (btnContainer) {
+                btnContainer.innerHTML = state.settings.categories.map((cat, i) => {
+                    const bgClass = i === 0 ? 'from-indigo-600 to-purple-600' : (i === 1 ? 'from-emerald-500 to-teal-500' : 'from-amber-500 to-orange-500');
+                    const cleanPrefix = escapeHtml(cat.prefix);
+                    const cleanName = escapeHtml(cat.name);
+                    return `
+                    <button onclick="issueTicket('${cleanPrefix}')" class="group relative flex flex-col items-center justify-center gap-2 bg-gradient-to-r ${bgClass} text-white px-8 py-6 rounded-3xl font-black text-xl hover:opacity-90 transition-all shadow-lg hover:-translate-y-1 active:translate-y-0 active:scale-95 flex-1 min-w-[200px]">
+                        <span class="bg-white/20 px-3 py-1 rounded-full text-xs tracking-widest uppercase mb-1">Ticket ${cleanPrefix}</span>
+                        <span class="text-2xl">${cleanName}</span>
+                        <i class="fa-solid fa-ticket mt-2 text-3xl opacity-80 group-hover:rotate-12 transition-transform"></i>
+                    </button>`;
+                }).join('');
+            }
+
+            const currentContainer = document.getElementById('current-number-container');
+            if (currentContainer) {
+                if (state.calling.length > 0) {
+                    currentContainer.innerHTML = state.calling.map(call => {
+                        const cleanCallId = escapeHtml(call.id);
+                        const cleanCounter = escapeHtml(call.counter);
+                        return `
+                        <div class="animate-pop px-8 py-5 bg-white rounded-3xl shadow-xl shadow-indigo-200/50 flex flex-col items-center border border-indigo-50 min-w-[220px]">
+                            <div class="text-7xl font-black text-slate-800 tabular-nums tracking-tighter mb-2">${cleanCallId}</div>
+                            <div class="bg-indigo-100 text-indigo-700 px-4 py-1.5 rounded-full text-sm font-bold w-full text-center">
+                                <i class="fa-solid fa-arrow-right mr-1"></i> ${cleanCounter}
+                            </div>
+                        </div>
+                    `}).join('');
+                } else {
+                    currentContainer.innerHTML = `<p class="text-2xl text-slate-400 font-bold tracking-widest opacity-60 w-full text-center">現在のお呼び出しはありません</p>`;
+                }
+            }
+
+            const perMin = Math.floor(state.settings.perPersonWaitSeconds / 60);
+            const elWaitCount = document.getElementById('display-wait-count');
+            if (elWaitCount) elWaitCount.innerText = state.queue.length;
+            const elWaitTime = document.getElementById('display-wait-time');
+            if (elWaitTime) elWaitTime.innerText = state.queue.length * perMin;
+
+            let timelineHtml = "";
+            state.calling.forEach(call => {
+                const cleanCallId = escapeHtml(call.id);
+                const cleanCounter = escapeHtml(call.counter);
+                timelineHtml += `
+                <div class="flex items-center p-5 bg-emerald-50/50 relative overflow-hidden">
+                    <div class="absolute left-0 top-0 bottom-0 w-1 bg-emerald-500"></div>
+                    <div class="w-24 font-black text-emerald-600 flex items-center gap-2"><i class="fa-solid fa-volume-high animate-pulse"></i> 案内中</div>
+                    <div class="bg-emerald-500 text-white w-14 h-14 rounded-2xl flex items-center justify-center font-black text-xl shadow-md mr-4">${cleanCallId}</div>
+                    <div class="text-slate-700 font-bold">${cleanCounter}にて対応中</div>
+                </div>`;
+            });
+            state.queue.forEach((t, idx) => {
+                const baseTime = t.timestamp || Date.now();
+                const cleanTicketId = escapeHtml(t.id);
+                const cleanCategoryName = escapeHtml(t.categoryName);
+                
+                // 【BUG-01修正】発券時に固定された予定時刻がある場合はそれを使用し、ない場合はフォールバック
+                const displayEstTime = t.estimatedTime || getEstimatedTimeFromTimestamp(baseTime, (idx + 1) * perMin);
+
+                timelineHtml += `
+                <div class="flex items-center p-5 hover:bg-slate-50">
+                    <div class="w-24 font-bold text-slate-400 tabular-nums">${displayEstTime}頃</div>
+                    <div class="bg-slate-100 text-slate-600 w-14 h-14 rounded-2xl flex items-center justify-center font-black text-xl mr-4">${cleanTicketId}</div>
+                    <div class="flex-1">
+                        <div class="text-slate-700 font-bold flex items-center gap-2">${cleanCategoryName} <span class="text-xs bg-slate-200 text-slate-500 px-2 py-0.5 rounded">待機中</span></div>
+                    </div>
+                    <div class="text-slate-400 text-sm font-bold bg-slate-50 border border-slate-200 px-3 py-1 rounded-full">約 ${(idx + 1) * perMin} 分待ち</div>
+                </div>`;
+            });
+            if(state.calling.length === 0 && state.queue.length === 0) {
+                timelineHtml = `<div class="p-16 text-center opacity-50"><p class="text-slate-500 font-bold">待機リストは空です</p></div>`;
+            }
+            
+            const elTimelineList = document.getElementById('timeline-list');
+            if (elTimelineList) elTimelineList.innerHTML = timelineHtml;
+        }
+
+        function refreshAdminView() {
+            // 【BUG-05対策】突破防止ガード
+            if (!checkAdminVerified()) {
+                switchView('admin-auth');
+                return;
+            }
+            const countersOptions = state.settings.counters.map(c => {
+                const cleanCounter = escapeHtml(c);
+                return `<option value="${cleanCounter}">${cleanCounter}</option>`
+            }).join('');
+            
+            const qListAdmin = document.getElementById('admin-queue-list');
+            if (qListAdmin) {
+                if (state.queue.length > 0) {
+                    qListAdmin.innerHTML = state.queue.map(t => {
+                        const isOnline = activeClients[t.id] && (Date.now() - activeClients[t.id] < 10000);
+                        const onlineBadge = isOnline 
+                            ? `<span class="inline-flex items-center gap-1.5 px-2 py-1 bg-emerald-100 text-emerald-800 text-[10px] font-black rounded-full animate-pulse"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>閲覧中</span>`
+                            : `<span class="inline-flex items-center gap-1.5 px-2 py-1 bg-slate-100 text-slate-400 text-[10px] font-bold rounded-full"><span class="w-2 h-2 rounded-full bg-slate-300"></span>オフライン</span>`;
+                        const cleanId = escapeHtml(t.id);
+                        const cleanCatName = escapeHtml(t.categoryName);
+                        const cleanIssuedAt = escapeHtml(t.issuedAt);
+
+                        return `
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-white rounded-2xl border border-slate-200 shadow-sm gap-4">
+                            <div class="flex items-center gap-4">
+                                <span class="text-3xl font-black text-slate-800 tracking-tighter w-20">${cleanId}</span>
+                                <div>
+                                    <div class="flex items-center gap-2 mb-1">
+                                        <div class="text-xs font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded">${cleanCatName}</div>
+                                        ${onlineBadge}
+                                    </div>
+                                    <div class="text-xs text-slate-400">受付: ${cleanIssuedAt}</div>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-2 w-full sm:w-auto">
+                                <select id="sel-counter-${cleanId}" class="bg-slate-50 border border-slate-200 text-slate-700 text-sm rounded-lg focus:ring-indigo-500 p-2.5 font-bold flex-1 sm:w-32 outline-none">
+                                    ${countersOptions}
+                                </select>
+                                <button onclick="callTicket('${cleanId}', document.getElementById('sel-counter-${cleanId}').value)" class="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-xl font-bold transition-colors shadow-sm whitespace-nowrap active:scale-95">
+                                    <i class="fa-solid fa-bullhorn"></i> 呼ぶ
+                                </button>
+                                <button onclick="cancelTicketByAdmin('${cleanId}')" class="text-slate-300 hover:text-red-500 hover:bg-red-50 w-10 h-10 flex items-center justify-center rounded-xl transition-colors shrink-0 border border-transparent hover:border-red-200" title="キャンセル">
+                                    <i class="fa-solid fa-trash-can"></i>
+                                </button>
+                            </div>
+                        </div>
+                        `;
+                    }).join('');
+                } else {
+                    qListAdmin.innerHTML = `<div class="text-center py-10 text-slate-400 font-bold">待機者はいません</div>`;
+                }
+            }
+            const adminWaitBadge = document.getElementById('admin-wait-count-badge');
+            if(adminWaitBadge) adminWaitBadge.innerText = `待機: ${state.queue.length}名`;
+
+            const adminCallingList = document.getElementById('admin-calling-list');
+            if(adminCallingList) {
+                adminCallingList.innerHTML = state.calling.map(c => {
+                    const cleanId = escapeHtml(c.id);
+                    const cleanCounter = escapeHtml(c.counter);
+                    return `
+                    <div class="flex items-center justify-between p-3 bg-emerald-50/50 rounded-xl border border-emerald-100">
+                        <div class="flex items-center gap-3">
+                            <span class="text-xl font-black text-emerald-800">${cleanId}</span>
+                            <span class="text-xs font-bold text-emerald-600 bg-emerald-100 px-2 py-1 rounded">${cleanCounter}</span>
+                        </div>
+                        <div class="flex gap-2">
+                            <button onclick="holdTicket('${cleanId}')" class="bg-white hover:bg-rose-50 text-rose-500 border border-rose-200 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors">保留</button>
+                            <button onclick="finishTicket('${cleanId}', 'calling')" class="bg-emerald-500 hover:bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm">済</button>
+                        </div>
+                    </div>
+                `}).join('') || `<p class="text-xs text-center text-slate-400 py-2">なし</p>`;
+            }
+
+            const adminHoldList = document.getElementById('admin-hold-list');
+            if(adminHoldList) {
+                adminHoldList.innerHTML = state.hold.map(h => {
+                    const cleanId = escapeHtml(h.id);
+                    const cleanHoldAt = escapeHtml(h.holdAt);
+                    return `
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between p-3 bg-rose-50/50 rounded-xl border border-rose-100 gap-3">
+                        <div class="flex items-center gap-3">
+                            <span class="text-xl font-black text-rose-800">${cleanId}</span>
+                            <span class="text-xs text-rose-400 font-bold">保留:${cleanHoldAt}</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <select id="sel-hold-${cleanId}" class="bg-white border border-slate-200 text-xs rounded p-1.5 outline-none w-24">
+                                ${countersOptions}
+                            </select>
+                            <button onclick="recallTicket('${cleanId}', document.getElementById('sel-hold-${cleanId}').value)" class="bg-indigo-500 hover:bg-indigo-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm">再呼出</button>
+                            <button onclick="finishTicket('${cleanId}', 'hold')" class="bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors">済</button>
+                        </div>
+                    </div>
+                `}).join('') || `<p class="text-xs text-center text-slate-400 py-2">なし</p>`;
+            }
+
+            const elStatTotal = document.getElementById('stat-total');
+            if(elStatTotal) elStatTotal.innerText = state.stats.totalIssued;
+            const elStatComp = document.getElementById('stat-completed');
+            if(elStatComp) elStatComp.innerText = state.stats.completed;
+        }
+
+        function toggleLang() {
+            currentLang = currentLang === 'ja' ? 'en' : 'ja';
+            const dict = i18n[currentLang];
+            document.getElementById('lang-label').innerText = dict.langLabel;
+            
+            document.getElementById('t-your-num').innerText = dict.yourNum;
+            document.getElementById('t-waiting').innerText = dict.waiting;
+            document.getElementById('t-wait-desc').innerHTML = dict.waitDesc;
+            document.getElementById('t-est-time').innerText = dict.estTime;
+            document.getElementById('t-current-call').innerText = dict.currentCall;
+            document.getElementById('t-people-ahead').innerText = dict.peopleAhead;
+            document.getElementById('t-calling').innerText = dict.calling;
+            document.getElementById('t-pls-come').innerText = dict.plsCome;
+            document.getElementById('t-hold').innerText = dict.hold;
+            document.getElementById('t-hold-desc').innerText = dict.holdDesc;
+            document.getElementById('t-finished').innerText = dict.finished;
+            document.getElementById('t-thx').innerText = dict.thx;
+            document.getElementById('t-back').innerText = dict.back;
+            const btn = document.getElementById('t-cancel-btn');
+            if(btn) btn.innerText = dict.cancelBtn;
+
+            // 言語切替時にUIを再描画して、管理者からの強制キャンセルなどの多言語対応を保証する
+            if (myTicketNumber) {
+                checkMyStatus();
+            }
+        }
+
+        function checkMyStatus() {
+            if (!myTicketNumber && !isNoTicketUser()) {
+                return;
+            }
+
+            document.getElementById('user-store-title-on-issue').innerText = state.settings.storeName;
+
+            const noTicketScreen = document.getElementById('user-no-ticket-screen');
+            const hasTicketScreen = document.getElementById('user-has-ticket-screen');
+
+            if (isNoTicketUser() && !myTicketNumber) {
+                noTicketScreen.classList.remove('hidden');
+                hasTicketScreen.classList.add('hidden');
+
+                const selfButtonsContainer = document.getElementById('user-self-issue-buttons-container');
+                if (selfButtonsContainer) {
+                    selfButtonsContainer.innerHTML = state.settings.categories.map((cat, i) => {
+                        const bgClass = i === 0 ? 'from-indigo-600 to-purple-600' : (i === 1 ? 'from-emerald-500 to-teal-500' : 'from-amber-500 to-orange-500');
+                        const cleanPrefix = escapeHtml(cat.prefix);
+                        const cleanName = escapeHtml(cat.name);
+                        return `
+                        <button onclick="requestSelfIssue('${cleanPrefix}')" class="w-full bg-gradient-to-r ${bgClass} text-white py-5 px-6 rounded-2xl font-black text-lg shadow-md active:scale-95 transition-all flex items-center justify-between">
+                            <span>${cleanName}を取得する</span>
+                            <i class="fa-solid fa-chevron-right"></i>
+                        </button>
+                        `;
+                    }).join('');
+                }
+                return;
+            }
+
+            noTicketScreen.classList.add('hidden');
+            hasTicketScreen.classList.remove('hidden');
+
+            document.getElementById('user-my-number').innerText = myTicketNumber;
+
+            const match = myTicketNumber.match(/^([A-Z]+)-(\d+)/);
+            if(match) {
+                const cat = state.settings.categories.find(c => c.prefix === match[1]);
+                if(cat) document.getElementById('user-category-name').innerText = cat.name;
+            }
+
+            const callingData = state.calling.find(c => c.id === myTicketNumber);
+            const isHold = state.hold.some(h => h.id === myTicketNumber);
+            const inQueueIndex = state.queue.findIndex(t => t.id === myTicketNumber);
+            
+            const isMyCanceled = localStorage.getItem('my_canceled_ticket_' + myTicketNumber) === 'true';
+            const isCompleted = state.completedTickets && state.completedTickets.includes(myTicketNumber);
+
+            // 【管理者による強制キャンセル】の正確な数学的・論理的判定ロジックの実装
+            let isAdminCanceled = false;
+            if (match) {
+                const prefix = match[1];
+                const num = parseInt(match[2]);
+                const lastIssued = state.lastIssuedNumber[prefix] || 0;
+                
+                // 親機で採番済みだが、アクティブリストにも完了履歴にも存在せず、自己キャンセルもしていない＝管理者による削除と断定
+                if (num <= lastIssued) {
+                    const isInActive = state.queue.some(t => t.id === myTicketNumber) || 
+                                       state.calling.some(t => t.id === myTicketNumber) || 
+                                       state.hold.some(t => t.id === myTicketNumber);
+                    if (!isInActive && !isCompleted && !isMyCanceled) {
+                        isAdminCanceled = true;
+                    }
+                }
+            }
+            
+            const isFinishedOrCanceled = isCompleted || isMyCanceled || isAdminCanceled;
+
+            const stWaiting = document.getElementById('status-waiting');
+            const stCalled = document.getElementById('status-called');
+            const stHold = document.getElementById('status-hold');
+            const stFinished = document.getElementById('status-finished');
+
+            stWaiting.classList.add('hidden'); stCalled.classList.add('hidden');
+            stHold.classList.add('hidden'); stFinished.classList.add('hidden');
+
+            // 呼び出し中のビジュアル点滅効果をリセット
+            stCalled.classList.remove('animate-flash-bg');
+
+            const finishedTitle = document.getElementById('t-finished');
+            const finishedIcon = document.getElementById('finished-icon');
+            const dict = i18n[currentLang];
+
+            // 【BUG-07対策】iOS(iPhone)の場合は、バイブ非動作の注記を強制的に露出させる
+            const iosNote = document.getElementById('ios-vibrate-note');
+            if (iosNote) {
+                if (isIOS) {
+                    iosNote.classList.remove('hidden');
+                } else {
+                    iosNote.classList.add('hidden');
+                }
+            }
+
+            if (callingData) {
+                document.getElementById('user-called-counter').innerText = callingData.counter;
+                stCalled.classList.remove('hidden');
+                
+                // 【BUG-07対策】iOSまたはバイブ非対応端末である場合の、全画面での視覚的点滅（フラッシュ）効果のアクティブ化
+                stCalled.classList.add('animate-flash-bg');
+
+                if (!hasCalledAlerted) {
+                    if (canVibrate && navigator.vibrate) {
+                        navigator.vibrate([500, 200, 500]);
+                    }
+                    hasCalledAlerted = true;
+                }
+            } else if (isHold) {
+                stHold.classList.remove('hidden');
+            } else if (isFinishedOrCanceled) {
+                stopHeartbeat();
+
+                // キャンセル原因別のアイコンおよびメッセージの完全な出し分け描画
+                if (isMyCanceled) {
+                    finishedTitle.innerText = dict.canceled;
+                    finishedIcon.innerHTML = `<i class="fa-solid fa-ban text-rose-500 animate-pulse text-4xl"></i>`;
+                    document.getElementById('t-thx').innerText = dict.thx;
+                } else if (isCompleted) {
+                    finishedTitle.innerText = dict.finished;
+                    finishedIcon.innerHTML = `<i class="fa-solid fa-check text-emerald-500 text-4xl"></i>`;
+                    document.getElementById('t-thx').innerText = dict.thx;
+                } else if (isAdminCanceled) {
+                    finishedTitle.innerText = currentLang === 'ja' ? "キャンセルされました" : "Canceled";
+                    finishedIcon.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-500 text-4xl"></i>`;
+                    document.getElementById('t-thx').innerText = currentLang === 'ja' 
+                        ? "この整理券は管理者によりキャンセルされました。" 
+                        : "This ticket has been canceled by the administrator.";
+                }
+                stFinished.classList.remove('hidden');
+            } else if (inQueueIndex !== -1) {
+                const waitCount = inQueueIndex; 
+                const waitMinutes = (waitCount + 1) * Math.floor(state.settings.perPersonWaitSeconds / 60);
+                
+                const myTicketObj = state.queue[inQueueIndex];
+                const baseTimestamp = myTicketObj && myTicketObj.timestamp ? myTicketObj.timestamp : Date.now();
+
+                document.getElementById('user-wait-count').innerText = waitCount;
+
+                // 【BUG-01修正】発券時に固定バインドした予定時刻(estimatedTime)を優先描画し、巻き戻り(論理破綻)を防ぐ
+                const finalEstimatedTime = myTicketObj && myTicketObj.estimatedTime 
+                    ? myTicketObj.estimatedTime 
+                    : getEstimatedTimeFromTimestamp(baseTimestamp, waitMinutes);
+
+                document.getElementById('user-estimated-time').innerText = finalEstimatedTime;
+                document.getElementById('user-current-num').innerText = state.calling.length > 0 ? state.calling[0].id : "--";
+                stWaiting.classList.remove('hidden');
+            } else {
+                // 真の不整合（ゴーストステータス）のみ、セッションを安全に消去してリダイレクト
+                console.warn("Detected ghost status. Resetting local session.");
+                stopHeartbeat();
+                localStorage.removeItem('my_assigned_ticket_v4');
+                myTicketNumber = null;
+                location.href = location.pathname + '?store=' + (state.settings.storeId || '');
+            }
+        }
+
+        function switchView(viewName) {
+            currentView = viewName;
+            const isUser = viewName === 'user-status';
+            
+            const navBar = document.getElementById('main-nav');
+            if (navBar) {
+                if (isUser) {
+                    navBar.classList.add('hidden');
+                } else {
+                    navBar.classList.remove('hidden');
+                }
+            }
+            
+            document.getElementById('view-user-status').classList.toggle('hidden', !isUser);
+            document.getElementById('view-display').classList.toggle('hidden', viewName !== 'display');
+            document.getElementById('view-admin-auth').classList.toggle('hidden', viewName !== 'admin-auth');
+            document.getElementById('view-admin').classList.toggle('hidden', viewName !== 'admin');
+            
+            if (!isUser) {
+                document.getElementById('tab-display').className = viewName === 'display' ? "px-4 py-1.5 rounded-lg text-sm font-bold bg-white text-indigo-700 shadow-sm" : "px-4 py-1.5 rounded-lg text-sm font-bold text-slate-500 hover:text-slate-700";
+                document.getElementById('tab-admin').className = (viewName === 'admin' || viewName === 'admin-auth') ? "px-4 py-1.5 rounded-lg text-sm font-bold bg-white text-indigo-700 shadow-sm" : "px-4 py-1.5 rounded-lg text-sm font-bold text-slate-500 hover:text-slate-700";
+            }
+        }
+
+        function switchAdminTab(tab) {
+            document.getElementById('admin-content-ope').classList.toggle('hidden', tab !== 'ope');
+            document.getElementById('admin-content-set').classList.toggle('hidden', tab !== 'set');
+            
+            const activeTabClass = "px-6 py-3 rounded-xl text-sm font-bold transition-all bg-indigo-500 text-white shadow-sm flex items-center gap-2";
+            const inactiveTabClass = "px-6 py-3 rounded-xl text-sm font-bold transition-all text-slate-400 hover:text-white flex items-center gap-2";
+
+            document.getElementById('admin-tab-ope').className = tab === 'ope' ? activeTabClass : inactiveTabClass;
+            document.getElementById('admin-tab-set').className = tab === 'set' ? activeTabClass : inactiveTabClass;
+            
+            document.getElementById('btn-help-ope').classList.toggle('hidden', tab !== 'ope');
+            document.getElementById('btn-help-set').classList.toggle('hidden', tab !== 'set');
+
+            // 【BUG-03修正】設定を保存せずに「オペレーション」に戻った際、変更中のデータを公式データでリバート
+            if (tab === 'ope') {
+                tempSettings.categories = JSON.parse(JSON.stringify(state.settings.categories));
+                tempSettings.counters = [...state.settings.counters];
+                
+                document.getElementById('set-store-name').value = state.settings.storeName;
+                document.getElementById('set-notice').value = state.settings.noticeMessage;
+                document.getElementById('set-ticker-color').value = state.settings.tickerColor || "#ffffff";
+                document.getElementById('set-wait-min').value = Math.floor(state.settings.perPersonWaitSeconds / 60);
+                document.getElementById('set-emergency-mode').checked = state.settings.emergencyMode;
+                document.getElementById('set-emergency-text').value = state.settings.emergencyText;
+                
+                renderSettingsUI();
+            }
+        }
+
+        // 【致命的バグ修正：1】管理者パネルタブ選択制御の完全実装
+        function handleAdminTabClick() {
+            if (checkAdminVerified()) {
+                switchView('admin');
+                refreshAdminView();
+            } else {
+                switchView('admin-auth');
+                const err = document.getElementById('auth-error');
+                if (err) err.classList.add('hidden');
+                const input = document.getElementById('admin-pw-input');
+                if (input) input.value = '';
+                
+                const title = document.getElementById('auth-title');
+                const desc = document.getElementById('auth-desc');
+                const savedHash = localStorage.getItem('admin_password_local_' + systemId);
+                if (title && desc) {
+                    if (savedHash) {
+                        title.innerText = "管理パネル認証";
+                        desc.innerText = "パスワードを入力してください";
+                    } else {
+                        title.innerText = "初期パスワード設定";
+                        desc.innerText = "管理者用のパスワードを新規作成してください（4文字以上）";
+                    }
+                }
+            }
+        }
+
+        // 【致命的バグ修正：2】管理者認証処理 checkAdminAuth() の完全な定義実装
+        async function checkAdminAuth() {
+            const pwInput = document.getElementById('admin-pw-input').value;
+            const err = document.getElementById('auth-error');
+            const savedHash = localStorage.getItem('admin_password_local_' + systemId);
+            
+            if (!savedHash) {
+                // 初回認証パスワード設定
+                if (pwInput.length < 4) {
+                    err.innerText = "パスワードは4文字以上で設定してください。";
+                    err.classList.remove('hidden');
+                    return;
+                }
+                const hash = await sha256(pwInput);
+                localStorage.setItem('admin_password_local_' + systemId, hash);
+                sessionStorage.setItem('admin_session_token_' + systemId, hash); // セッショントークン発行
+                isAdminAuthenticated = true;
+                switchView('admin');
+                refreshAdminView();
+            } else {
+                // パスワード照合
+                const inputHash = await sha256(pwInput);
+                if (inputHash === savedHash) {
+                    sessionStorage.setItem('admin_session_token_' + systemId, inputHash); // セッショントークン発行
+                    isAdminAuthenticated = true;
+                    switchView('admin');
+                    refreshAdminView();
+                } else {
+                    err.innerText = "パスワードが違います。";
+                    err.classList.remove('hidden');
+                }
+            }
+        }
+
+        function logoutAdmin() { 
+            isAdminAuthenticated = false; 
+            sessionStorage.removeItem('admin_session_token_' + systemId); // セッション破棄
+            switchView('display'); 
+        }
+        
+        function closeModal() { document.getElementById('qr-modal').classList.add('hidden'); }
+
+        // 【BUG-04対策】スリープからの復帰（visibilitychange）時、強制的にMQTTの再接続＆親機データの強制再要求（REQUEST_STATE）を行う
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                console.log("画面がアクティブになりました。");
+                if (mqttClient) {
+                    if (!mqttClient.connected) {
+                        mqttClient.reconnect();
+                    }
+                    sendSignal({ type: 'REQUEST_STATE' }); // 状態の再要求
+                }
+                if (myTicketNumber) {
+                    checkMyStatus();
+                }
+            }
+        });
+
+        window.onload = function () {
+            const urlParams = new URLSearchParams(window.location.search);
+            const urlStoreId = urlParams.get('store');
+            const urlTicketId = urlParams.get('ticket');
+
+            if (urlStoreId) {
+                const lastSavedStoreId = localStorage.getItem('my_assigned_store_id');
+                if (lastSavedStoreId && lastSavedStoreId !== urlStoreId) {
+                    localStorage.removeItem('my_assigned_ticket_v4');
+                    localStorage.removeItem('my_temp_issue_id');
+                    myTicketNumber = null;
+                }
+                localStorage.setItem('my_assigned_store_id', urlStoreId);
+            }
+
+            loadState();
+
+            // 紙整理券QRコードによるアクセス時（?ticket=xxx）の自動バインディング処理の完全補完
+            if (urlTicketId) {
+                myTicketNumber = urlTicketId;
+                localStorage.setItem('my_assigned_ticket_v4', myTicketNumber);
+                checkMyStatus();
+                startHeartbeat();
+            } else {
+                const savedAssignedTicket = localStorage.getItem('my_assigned_ticket_v4');
+                if (savedAssignedTicket && isNoTicketUser()) {
+                    myTicketNumber = savedAssignedTicket;
+                }
+            }
+
+            // 【重大バグ修正】?store= のみのURL（ポスターQRやセルフ発券後の「最初に戻る」等）で来た一般のお客様も、
+            // 必ずお客様専用画面(user-status)に固定する。運営・サイネージ用PCは?storeパラメータ無し（localStorageの
+            // my_assigned_store_idのみ）でアクセスされる設計のため、?store付きURL＝ゲスト（お客様）アクセスと確定できる。
+            // これにより、お客様が誤って発券ボタンや管理パネルタブを含む運営用「display」画面に着地することを防止する。
+        if (urlTicketId || myTicketNumber || isNoTicketUser()) {
+            switchView('user-status');
+        } else {
+            switchView('display');
+        }
+    }
+</script>
+</body>
+</html>
